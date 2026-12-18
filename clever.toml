@@ -1,0 +1,6 @@
+[package]
+name = "cuju.icons.fluent"
+
+[deps]
+cuju = { path = "../cuju" }
+"cuju.icons.fluent.codec" = { path = "codec", caps = [] }

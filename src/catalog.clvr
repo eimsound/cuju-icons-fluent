@@ -1,0 +1,124 @@
+package cuju.icons.fluent
+
+import cuju.icons.fluent.codec.{FluentSystemIconStyle}
+import self.generated.*
+import std.*
+
+// =============================================================================
+// Runtime Icon Catalog (`src/catalog.clvr`)
+// Name-sorted (byte-ordinal) icon catalog: indexed access, O(log N) exact-name
+// lookup, and case-insensitive substring search with an optional style filter.
+// Searches lightweight `FluentIconMeta` first and materializes full
+// `FluentSystemIcon` values only on match.
+// =============================================================================
+
+/// Total number of icons included in the compiled catalog.
+@noabort
+fun fluentIconCatalogCount(): U64 = GENERATED_FLUENT_ICON_COUNT
+
+/// Returns the lightweight metadata at sorted ordinal index `index`
+/// (`0 <= index < fluentIconCatalogCount()`), or `null` if out of range.
+fun fluentIconCatalogMetaAt(index: U64): FluentIconMeta? = generatedCatalogMetaAt(index)
+
+/// Returns the icon at sorted ordinal index `index` (`0 <= index < fluentIconCatalogCount()`),
+/// or `null` if out of range.
+fun fluentIconCatalogAt(index: U64): FluentSystemIcon? = generatedCatalogAt(index)
+
+@noabort
+private fun asciiCompareBytes(left: &Bytes, right: &Bytes): I32 {
+  val minimumLength = if (left.len < right.len) { left.len } else { right.len }
+  for (i in 0u64 until minimumLength) {
+    val leftByte = left[i]
+    val rightByte = right[i]
+    if (leftByte < rightByte) { return -1i32 }
+    if (leftByte > rightByte) { return 1i32 }
+  }
+  if (left.len < right.len) {
+    -1i32
+  } else if (left.len > right.len) {
+    1i32
+  } else {
+    0i32
+  }
+}
+
+@noabort
+private fun asciiToLowerByte(byte: U8): U8 =
+  if (byte >= 65u8 && byte <= 90u8) { byte +% 32u8 } else { byte }
+
+@noabort
+private fun asciiContainsIgnoreCase(haystack: &Bytes, needle: &Bytes): Bool {
+  if (needle.len == 0u64) { return true }
+  if (needle.len > haystack.len) { return false }
+  val limit = haystack.len -% needle.len +% 1u64
+  for (start in 0u64 until limit) {
+    var matched = true
+    for (j in 0u64 until needle.len) {
+      val haystackIndex = start +% j
+      if (
+        haystackIndex >= haystack.len ||
+          asciiToLowerByte(haystack[haystackIndex]) != asciiToLowerByte(needle[j])
+      ) {
+        matched = false
+        break
+      }
+    }
+    if (matched) { return true }
+  }
+  false
+}
+
+/// Returns the sorted ordinal index of the icon with exact name `name` (e.g., `"Add20Regular"`),
+/// or `null` if not present. Runs in O(log N) binary search over `FluentIconMeta`.
+fun fluentIconCatalogIndexOf(name: &String): U64? {
+  val total = fluentIconCatalogCount()
+  if (total == 0u64 || name.utf8.len == 0u64) { return null }
+  var low = 0u64
+  var high = total
+  while (low < high) decreases (high - low) {
+    val middle = low +% ((high -% low) >> 1u64)
+    val metadata = generatedCatalogMetaAt(middle) ?: return null
+    val ordering = asciiCompareBytes(metadata.name.utf8, name.utf8)
+    if (ordering == 0i32) {
+      return Some(middle)
+    } else if (ordering < 0i32) {
+      low = middle +% 1u64
+    } else {
+      high = middle
+    }
+  }
+  null
+}
+
+/// Finds an icon by its exact official export name (e.g., `"Add20Regular"`), or `null`.
+fun fluentIconCatalogFind(name: &String): FluentSystemIcon? {
+  val index = fluentIconCatalogIndexOf(name) ?: return null
+  fluentIconCatalogAt(index)
+}
+
+/// Searches the catalog by case-insensitive ASCII substring `query` and optional `styleFilter`.
+/// An empty `query` matches all icons matching `styleFilter`.
+fun fluentIconCatalogSearch(
+  query: &String,
+  styleFilter: FluentSystemIconStyle? = null
+): Buf<FluentSystemIcon> {
+  var results = Buf<FluentSystemIcon>()
+  val total = fluentIconCatalogCount()
+  for (i in 0u64 until total) {
+    val metadata = generatedCatalogMetaAt(i)
+    if (metadata != null) {
+      val styleMatches = if (styleFilter == null) {
+        true
+      } else {
+        Some(metadata.style) == styleFilter
+      }
+      if (styleMatches && asciiContainsIgnoreCase(metadata.name.utf8, query.utf8)) {
+        val icon = fluentIconCatalogAt(i)
+        if (icon != null) {
+          results.push(icon)
+        }
+      }
+    }
+  }
+  results
+}

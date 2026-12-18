@@ -1,0 +1,118 @@
+package cuju.icons.fluent
+
+import cuju.*
+import cuju.icons.fluent.codec.{
+  DecodedIconLayer,
+  VERB_CUBIC,
+  VERB_LINE,
+  VERB_MOVE,
+  VERB_QUAD,
+  fluentIconDecodeRawBytes
+}
+import std.*
+
+// =============================================================================
+// Pure-Clever Cuju Path Decoder (`src/decoder.clvr`)
+// Adapts the shared zero-dependency `cuju.icons.fluent.codec` wire decoder into
+// Cuju's `PathVerb` and `SvgPathCmds` geometry types.
+// =============================================================================
+
+data DecodedIconPath(
+  val verbs: Buf<PathVerb>,
+  val coordinates: Buf<F32>,
+  val layers: Buf<DecodedIconLayer>,
+  val ok: Bool
+)
+
+private fun emptyDecodedIconPath(): DecodedIconPath =
+  DecodedIconPath(Buf<PathVerb>(), Buf<F32>(), Buf<DecodedIconLayer>(), false)
+
+@noabort
+private fun verbFromWireCode(code: U8): PathVerb =
+  if (code == VERB_MOVE) {
+    PathVerb.Move
+  } else if (code == VERB_LINE) {
+    PathVerb.Line
+  } else if (code == VERB_QUAD) {
+    PathVerb.Quad
+  } else if (code == VERB_CUBIC) {
+    PathVerb.Cubic
+  } else {
+    PathVerb.Close
+  }
+
+/// Decodes an encoded icon path byte stream into layered `PathVerb` and viewBox `F32`
+/// coordinates. When `mirrorX` is true and `viewBoxSize` is positive, every X coordinate
+/// is reflected horizontally across `viewBoxSize` (`x' = viewBoxSize - x`).
+fun fluentIconDecodeLayersBytes(
+  rawBytes: &Bytes,
+  viewBoxSize: F32,
+  mirrorX: Bool
+): DecodedIconPath {
+  val raw = fluentIconDecodeRawBytes(rawBytes, viewBoxSize, mirrorX)
+  if (!raw.ok) {
+    return emptyDecodedIconPath()
+  }
+  var verbs = Buf<PathVerb>.withCapacity(raw.verbCodes.len)
+  for (i in 0u64 until raw.verbCodes.len) {
+    verbs.push(verbFromWireCode(raw.verbCodes[i]))
+  }
+  DecodedIconPath(verbs, raw.coordinates.share(), raw.layers.share(), true)
+}
+
+/// Decodes an encoded icon string into layered `DecodedIconPath`.
+fun fluentIconDecodeLayers(
+  encoded: &String,
+  viewBoxSize: F32,
+  mirrorX: Bool = false
+): DecodedIconPath = fluentIconDecodeLayersBytes(encoded.utf8, viewBoxSize, mirrorX)
+
+/// Decodes an encoded icon path byte stream directly into Cuju's `SvgPathCmds`.
+fun fluentIconDecodePathBytes(
+  rawBytes: &Bytes,
+  viewBoxSize: F32 = 0.0f32,
+  mirrorX: Bool = false
+): SvgPathCmds {
+  val decoded = fluentIconDecodeLayersBytes(rawBytes, viewBoxSize, mirrorX)
+  SvgPathCmds(decoded.verbs.share(), decoded.coordinates.share(), decoded.ok)
+}
+
+/// Decodes an encoded icon path string directly into Cuju's `SvgPathCmds`.
+fun fluentIconDecodePath(
+  encoded: &String,
+  viewBoxSize: F32 = 0.0f32,
+  mirrorX: Bool = false
+): SvgPathCmds = fluentIconDecodePathBytes(encoded.utf8, viewBoxSize, mirrorX)
+
+/// Extracts a single layer of a `DecodedIconPath` as standalone `SvgPathCmds`.
+/// Returns shared buffers without copying when the icon has a single full layer.
+fun fluentIconLayerToSvgCmds(decoded: &DecodedIconPath, layerIndex: U64): SvgPathCmds {
+  if (!decoded.ok || layerIndex >= decoded.layers.len) {
+    return SvgPathCmds(Buf<PathVerb>(), Buf<F32>(), false)
+  }
+  val layer = decoded.layers[layerIndex]
+  if (
+    decoded.layers.len == 1u64 &&
+      layer.verbStart == 0u64 &&
+      layer.verbCount == decoded.verbs.len &&
+      layer.coordinateStart == 0u64 &&
+      layer.coordinateCount == decoded.coordinates.len
+  ) {
+    return SvgPathCmds(decoded.verbs.share(), decoded.coordinates.share(), true)
+  }
+  var verbs = Buf<PathVerb>()
+  var coordinates = Buf<F32>()
+  for (k in 0u64 until layer.verbCount) {
+    val verbIndex = layer.verbStart +% k
+    if (verbIndex < decoded.verbs.len) {
+      verbs.push(decoded.verbs[verbIndex])
+    }
+  }
+  for (k in 0u64 until layer.coordinateCount) {
+    val coordinateIndex = layer.coordinateStart +% k
+    if (coordinateIndex < decoded.coordinates.len) {
+      coordinates.push(decoded.coordinates[coordinateIndex])
+    }
+  }
+  SvgPathCmds(verbs, coordinates, true)
+}

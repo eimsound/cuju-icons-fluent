@@ -1,0 +1,17 @@
+package cuju.icons.fluent
+
+// =============================================================================
+// `cuju.icons.fluent` Public Facade (`src/lib.clvr`)
+// Microsoft Fluent UI System Icons 1.1.347 for Cuju.
+// Re-exports all generated icon accessors (`fluentIconAdd20Regular()`, etc.)
+// alongside `FluentSystemIconStyle`, `FluentSystemIcon`, `FluentIconMeta`,
+// the pure-Clever encoded icon path decoder, SVG emitter, catalog lookup/search,
+// and `Ui` extensions.
+// =============================================================================
+
+public import cuju.icons.fluent.codec.{
+  DecodedIconLayer,
+  FluentSystemIconStyle,
+  fluentIconUnZigZag
+}
+public import self.generated.*

@@ -1,0 +1,144 @@
+package cuju.icons.fluent.gen
+
+import std.*
+
+// =============================================================================
+// Command Line (`src/cli.clvr`)
+// =============================================================================
+
+@derive(Eq, Show)
+enum CliCommand { Generate, Fetch, Help }
+
+/// A parsed command line. All path options are safe paths relative to the working directory.
+data CliOptions(
+  val command: CliCommand,
+  val selection: IconSelection,
+  val buckets: U64,
+  val cache: String,
+  val output: String,
+  val archive: String? = null,
+  val authorityCertificate: String? = null,
+  val manifest: String? = null
+)
+
+fun cliUsage(): String {
+  var text = stringList()
+  text.add("Generates the Clever modules of cuju.icons.fluent from Microsoft Fluent UI System Icons.")
+  text.add("")
+  text.add("Usage: icon_gen [generate | fetch] [options]     (run it from the repository root)")
+  text.add("")
+  text.add("Commands:")
+  text.add("  generate            fetch the icons if needed, then write the modules (default)")
+  text.add("  fetch               only download and verify the icons")
+  text.add("")
+  text.add("Options:")
+  text.add("  --all               include every monochrome square icon, not just the curated set")
+  text.add("  --filter <pattern>  include every icon whose name matches: alternatives separated by |,")
+  text.add("                      each a substring, a glob with * and ?, or anchored with ^ and \$")
+  text.add("  --limit <n>         generate at most n icons")
+  text.add("  --buckets <n>       number of icon modules (default 8)")
+  text.add("  --cache <path>      cache directory (default artifacts/fluent-icons/1.1.347)")
+  text.add("  --out <path>        directory of the generated modules (default src/generated);")
+  text.add("                      generated modules already in it are replaced")
+  text.add("  --archive <path>    use a local .tar.gz archive instead of downloading over HTTPS")
+  text.add("  --ca-cert <path>    custom DER or PEM CA certificate for HTTPS downloads")
+  text.add(
+    "  --manifest <file>   JSON source manifest (contentSha256, optional url/archiveSha256/version/commit)"
+  )
+  text.add("  -h, --help          show this help")
+  text.add("")
+  text.add("Paths are relative to the working directory and cannot leave it.")
+  text.join("\n")
+}
+
+private fun isValueOption(name: &String): Bool =
+  name == "--filter" ||
+  name == "--limit" ||
+  name == "--buckets" ||
+  name == "--cache" ||
+  name == "--out" ||
+  name == "--archive" ||
+  name == "--ca-cert" ||
+  name == "--manifest"
+
+private fun parseCount(option: &String, text: &String): Result<U64, String> {
+  val count = parseU64(text, 10u32).ok() ?:
+    return Err("$option needs a non-negative integer, not `$text`")
+  Ok(count)
+}
+
+private fun parsePath(option: &String, text: &String): Result<String, String> {
+  if (isSafeRelativePath(text)) { return Ok(text.share()) }
+  Err("$option needs a relative path without empty, `.` or `..` segments, not `$text`")
+}
+
+/// Parses the arguments after the program name. The error is a message for the user.
+fun parseCli(arguments: &Buf<String>): Result<CliOptions, String> {
+  var command: CliCommand? = null
+  var includeAll = false
+  var filter: String? = null
+  var limit: U64? = null
+  var buckets = 8u64
+  var cache = "artifacts/fluent-icons/1.1.347"
+  var output = "src/generated"
+  var archive: String? = null
+  var authorityCertificate: String? = null
+  var manifest: String? = null
+  var help = false
+  var index = 0u64
+  while (index < arguments.len) decreases (arguments.len - index) {
+    val argument = arguments[index].share()
+    index = index + 1u64
+    if (isValueOption(argument)) {
+      if (index >= arguments.len) { return Err("$argument needs a value") }
+      val value = arguments[index].share()
+      index = index + 1u64
+      if (argument == "--filter") {
+        filter = Some(value)
+      } else if (argument == "--limit") {
+        limit = Some(parseCount(argument, value)?)
+      } else if (argument == "--buckets") {
+        buckets = parseCount(argument, value)?
+        if (buckets == 0u64) { return Err("--buckets must be at least 1") }
+      } else if (argument == "--cache") {
+        cache = parsePath(argument, value)?
+      } else if (argument == "--out") {
+        output = parsePath(argument, value)?
+      } else if (argument == "--archive") {
+        archive = Some(parsePath(argument, value)?)
+      } else if (argument == "--ca-cert") {
+        authorityCertificate = Some(parsePath(argument, value)?)
+      } else {
+        manifest = Some(parsePath(argument, value)?)
+      }
+    } else if (argument == "--all") {
+      includeAll = true
+    } else if (argument == "--help" || argument == "-h") {
+      help = true
+    } else if (argument.startsWith("-")) {
+      return Err("unknown option `$argument`")
+    } else {
+      if (command != null) { return Err("unexpected argument `$argument`") }
+      if (argument == "generate") {
+        command = Some(CliCommand.Generate)
+      } else if (argument == "fetch") {
+        command = Some(CliCommand.Fetch)
+      } else {
+        return Err("unknown command `$argument`")
+      }
+    }
+  }
+  val chosen = if (help) { CliCommand.Help } else { command ?: CliCommand.Generate }
+  Ok(
+    CliOptions(
+      chosen,
+      IconSelection(includeAll, filter, limit),
+      buckets,
+      cache,
+      output,
+      archive,
+      authorityCertificate,
+      manifest
+    )
+  )
+}

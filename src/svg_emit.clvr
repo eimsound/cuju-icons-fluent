@@ -1,0 +1,128 @@
+package cuju.icons.fluent
+
+import cuju.*
+import std.*
+
+// =============================================================================
+// SVG Path Emitter (`src/svg_emit.clvr`)
+// Serializes Cuju's `SvgPathCmds` into compact UTF-8 SVG `d="..."` path bytes
+// for `PaintSink` vector rendering.
+// =============================================================================
+
+private fun pushU64Decimal(output: &mut Buf<U8>, value: U64) {
+  if (value == 0u64) {
+    output.push(48u8)
+    return
+  }
+  var reversedDigits = Buf<U8>()
+  var remaining = value
+  for (_ in 0u32 until 20u32) {
+    if (remaining == 0u64) { break }
+    val digit = (remaining % 10u64).truncU8()
+    reversedDigits.push(48u8 +% digit)
+    remaining = remaining / 10u64
+  }
+  for (k in 0u64 until reversedDigits.len) {
+    val digitIndex = reversedDigits.len -% 1u64 -% k
+    if (digitIndex < reversedDigits.len) {
+      output.push(reversedDigits[digitIndex])
+    }
+  }
+}
+
+private fun pushSvgCoord(output: &mut Buf<U8>, value: F32) {
+  if (!f32IsFinite(value)) {
+    output.push(48u8)
+    return
+  }
+  val isNegative = value < 0.0f32
+  val magnitude = clampF32(if (isNegative) { -value } else { value }, 0.0f32, 100000.0f32)
+  val scaledValue = f32Round(magnitude * 1000.0f32)
+  val clampedValue = clampF32(scaledValue, 0.0f32, 100000000.0f32)
+  val thousandths = clampedValue.truncU32().toU64()
+  if (isNegative && thousandths > 0u64) {
+    output.push(45u8) // '-'
+  }
+  val whole = thousandths / 1000u64
+  val fraction = thousandths % 1000u64
+  pushU64Decimal(output, whole)
+  if (fraction > 0u64) {
+    output.push(46u8) // '.'
+    val firstDigit = (fraction / 100u64).truncU8()
+    val remainder = fraction % 100u64
+    val secondDigit = (remainder / 10u64).truncU8()
+    val thirdDigit = (remainder % 10u64).truncU8()
+    output.push(48u8 +% firstDigit)
+    if (secondDigit != 0u8 || thirdDigit != 0u8) {
+      output.push(48u8 +% secondDigit)
+    }
+    if (thirdDigit != 0u8) {
+      output.push(48u8 +% thirdDigit)
+    }
+  }
+}
+
+/// Serializes `SvgPathCmds` into compact UTF-8 SVG `d="..."` path bytes for `PaintSink`.
+fun fluentIconCmdsToSvgBytes(commands: &SvgPathCmds): Bytes {
+  var output = Bytes()
+  var coordinateIndex = 0u64
+  for (verbIndex in 0u64 until commands.verbs.len) {
+    if (output.len > 0u64) {
+      output.push(32u8)
+    }
+    when (commands.verbs[verbIndex]) {
+      PathVerb.Move -> {
+        if (coordinateIndex +% 1u64 < commands.coordinates.len) {
+          output.push(77u8) // 'M'
+          pushSvgCoord(output, commands.coordinates[coordinateIndex])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 1u64])
+          coordinateIndex = coordinateIndex +% 2u64
+        }
+      }
+      PathVerb.Line -> {
+        if (coordinateIndex +% 1u64 < commands.coordinates.len) {
+          output.push(76u8) // 'L'
+          pushSvgCoord(output, commands.coordinates[coordinateIndex])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 1u64])
+          coordinateIndex = coordinateIndex +% 2u64
+        }
+      }
+      PathVerb.Quad -> {
+        if (coordinateIndex +% 3u64 < commands.coordinates.len) {
+          output.push(81u8) // 'Q'
+          pushSvgCoord(output, commands.coordinates[coordinateIndex])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 1u64])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 2u64])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 3u64])
+          coordinateIndex = coordinateIndex +% 4u64
+        }
+      }
+      PathVerb.Cubic -> {
+        if (coordinateIndex +% 5u64 < commands.coordinates.len) {
+          output.push(67u8) // 'C'
+          pushSvgCoord(output, commands.coordinates[coordinateIndex])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 1u64])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 2u64])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 3u64])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 4u64])
+          output.push(32u8)
+          pushSvgCoord(output, commands.coordinates[coordinateIndex +% 5u64])
+          coordinateIndex = coordinateIndex +% 6u64
+        }
+      }
+      PathVerb.Close -> {
+        output.push(90u8) // 'Z'
+      }
+    }
+  }
+  output
+}

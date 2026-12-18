@@ -1,0 +1,872 @@
+import cuju.{PathVerb}
+import cuju.icons.fluent.codec.{
+  DecodedIconLayer,
+  DecodedIconRaw,
+  FluentSystemIconStyle,
+  RawIconLayer,
+  VERB_CLOSE,
+  VERB_CUBIC,
+  VERB_LINE,
+  VERB_MAX,
+  VERB_MOVE,
+  VERB_QUAD,
+  fluentIconDecodeRaw,
+  fluentIconEncodeRaw,
+  fluentIconEncodeRawLayers,
+  fluentIconUnZigZag
+}
+import cuju.icons.fluent.gen.*
+import std.*
+
+// =============================================================================
+// Icon Generator Core Tests (`tests/core_tests.clvr`)
+// Every `*Smoke` function returns 1 on success and a distinct code per failed check.
+// Depends only on `cuju.icons.fluent.codec` and `cuju.icons.fluent.gen` (zero cycle).
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// Naming
+// -----------------------------------------------------------------------------
+
+private fun exportsAs(official: &String, expected: &String): Bool {
+  val name = fluentIconNameParse(official) ?: return false
+  name.exportName == expected && name.official == official
+}
+
+private fun isRejectedName(official: &String): Bool = fluentIconNameParse(official) == null
+
+private fun directionIs(official: &String, expected: &String): Bool {
+  val name = fluentIconNameParse(official) ?: return false
+  (name.direction.share() ?: "none") == expected
+}
+
+export fun namingSmoke(): I32 {
+  if (!exportsAs("ic_fluent_add_20_regular", "Add20Regular")) { return 10i32 }
+  if (!exportsAs("ic_fluent_arrow_reply_16_filled", "ArrowReply16Filled")) { return 11i32 }
+  if (!exportsAs("ic_fluent_mail_32_light", "Mail32Light")) { return 12i32 }
+  // Digits and style words inside the base name
+  if (!exportsAs("ic_fluent_music_note_2_24_regular", "MusicNote224Regular")) { return 13i32 }
+  if (!exportsAs("ic_fluent_line_horizontal_1_20_regular", "LineHorizontal120Regular")) {
+    return 14i32
+  }
+  if (!exportsAs("ic_fluent_text_number_list_ltr_20_regular", "TextNumberListLtr20Regular")) {
+    return 15i32
+  }
+  if (!exportsAs("ic_fluent_a_20_filled_b_24_regular", "A20FilledB24Regular")) { return 16i32 }
+  if (!exportsAs("ic_fluent_h264_codec_20_regular", "H264Codec20Regular")) { return 17i32 }
+
+  // Locale and direction directories, and a qualifier after the style
+  if (!exportsAs("ko/ic_fluent_text_bold_16_regular", "TextBold16Regular_ko")) { return 20i32 }
+  if (!exportsAs("sr-latn/ic_fluent_text_bold_16_filled", "TextBold16Filled_srLatn")) {
+    return 21i32
+  }
+  if (!exportsAs("LTR/ic_fluent_quote_20_regular", "Quote20Regular_ltr")) { return 22i32 }
+  if (!exportsAs("RTL/ic_fluent_quote_20_regular", "Quote20Regular_rtl")) { return 23i32 }
+  if (!exportsAs("ic_fluent_text_number_list_20_filled_ltr", "TextNumberList20Filled_ltr")) {
+    return 24i32
+  }
+
+  // Ordinals are single words; 11th to 13th are not ordinals to lodash
+  if (fluentPascalCase("1st_place_20_regular") != "1stPlace20Regular") { return 30i32 }
+  if (fluentPascalCase("calendar_22nd_3rd_4th") != "Calendar22nd3rd4th") { return 31i32 }
+  if (fluentPascalCase("top_10th_11th_12th_1th") != "Top10th11Th12Th1Th") { return 32i32 }
+  if (fluentPascalCase("a1st_2ndb_2x2") != "A1st2Ndb2X2") { return 33i32 }
+  if (fluentCamelCase("zh_hans") != "zhHans") { return 34i32 }
+
+  // Malformed names
+  if (!isRejectedName("add_20_regular")) { return 40i32 }
+  if (!isRejectedName("ic_fluent_add_20_color")) { return 41i32 }
+  if (!isRejectedName("ic_fluent_add_regular")) { return 42i32 }
+  if (!isRejectedName("ic_fluent_20_regular")) { return 43i32 }
+  if (!isRejectedName("ic_fluent_add_20_regular_2x")) { return 44i32 }
+  if (!isRejectedName("ic_fluent_add_99999999999_regular")) { return 45i32 }
+  if (!isRejectedName("KO/ic_fluent_add_20_regular")) { return 46i32 }
+  if (!isRejectedName("ko/ar/ic_fluent_add_20_regular")) { return 47i32 }
+
+  val parsed = fluentIconNameParse("ic_fluent_music_note_2_24_filled") ?: return 50i32
+  if (parsed.base != "music_note_2" || parsed.size != 24u32) { return 51i32 }
+  if (parsed.style != FluentSystemIconStyle.Filled || parsed.qualifier != "") { return 52i32 }
+
+  // Mirroring: only drawings without a direction of their own
+  if (!directionIs("ic_fluent_arrow_reply_20_regular", "none")) { return 60i32 }
+  if (!directionIs("ko/ic_fluent_text_bold_16_regular", "none")) { return 61i32 }
+  if (!directionIs("LTR/ic_fluent_quote_20_regular", "ltr")) { return 62i32 }
+  if (!directionIs("ic_fluent_text_number_list_20_filled_rtl", "rtl")) { return 63i32 }
+  val mirror = fluentMetadataDirectionType("{ \"size\": [16], \"directionType\": \"mirror\" }")
+  val unique = fluentMetadataDirectionType("{ \"directionType\": \"unique\" }")
+  val absent = fluentMetadataDirectionType("{ \"name\": \"Add\" }")
+  if (fluentMetadataDirectionType("{ \"directionType\"") != null) { return 64i32 }
+  if (!fluentIconMirroredWhenRtl(parsed, mirror)) { return 65i32 }
+  if (fluentIconMirroredWhenRtl(parsed, unique)) { return 66i32 }
+  if (fluentIconMirroredWhenRtl(parsed, absent)) { return 67i32 }
+  val directional = fluentIconNameParse("RTL/ic_fluent_quote_20_regular") ?: return 68i32
+  if (fluentIconMirroredWhenRtl(directional, mirror)) { return 69i32 }
+  1i32
+}
+
+private fun describeAsset(asset: &FluentAsset): String = when (asset) {
+  is FluentAsset.Metadata -> "metadata:${asset.group}"
+  is FluentAsset.Svg -> "${asset.group}:${fluentAssetOfficialName(asset.directory, asset.stem)}"
+}
+
+private fun classifiesAs(relative: &String, expected: &String): Bool {
+  val asset = fluentAssetClassify(relative) ?: return expected == "ignored"
+  describeAsset(asset) == expected
+}
+
+export fun assetFilterSmoke(): I32 {
+  if (!classifiesAs("Add/metadata.json", "metadata:Add")) { return 10i32 }
+  if (!classifiesAs("Add/SVG/ic_fluent_add_20_regular.svg", "Add:ic_fluent_add_20_regular")) {
+    return 11i32
+  }
+  if (!classifiesAs("Add/SVG/ic_fluent_add_20_filled.svg", "Add:ic_fluent_add_20_filled")) {
+    return 12i32
+  }
+  if (!classifiesAs("Mail/SVG/ic_fluent_mail_32_light.svg", "Mail:ic_fluent_mail_32_light")) {
+    return 13i32
+  }
+  if (
+    !classifiesAs(
+      "Text Bold/ko/SVG/ic_fluent_text_bold_16_regular.svg",
+      "Text Bold:ko/ic_fluent_text_bold_16_regular"
+    )
+  ) {
+    return 14i32
+  }
+  // Suffixes after the style, color icons, hidden files and other layouts are ignored
+  if (!classifiesAs("List/SVG/ic_fluent_list_20_regular_ltr.svg", "ignored")) { return 20i32 }
+  if (!classifiesAs("List/SVG/ic_fluent_list_20_filled_rtl.svg", "ignored")) { return 21i32 }
+  if (!classifiesAs("Add/SVG/ic_fluent_add_20_color.svg", "ignored")) { return 22i32 }
+  if (!classifiesAs("Add/SVG/.ic_fluent_add_20_regular.svg", "ignored")) { return 23i32 }
+  if (!classifiesAs("Add/SVG/_ic_fluent_add_20_regular.svg", "ignored")) { return 24i32 }
+  if (!classifiesAs("Add/SVG/add_20_regular.svg", "ignored")) { return 25i32 }
+  if (!classifiesAs("Add/PDF/ic_fluent_add_20_regular.svg", "ignored")) { return 26i32 }
+  if (!classifiesAs("Add/ko/metadata.json", "ignored")) { return 27i32 }
+  if (!classifiesAs("../SVG/ic_fluent_add_20_regular.svg", "ignored")) { return 28i32 }
+  if (!classifiesAs("a/b/c/SVG/ic_fluent_add_20_regular.svg", "ignored")) { return 29i32 }
+
+  if ((fluentAssetRelativePath("root-1.1/assets/Add/metadata.json") ?: "") != "Add/metadata.json") {
+    return 30i32
+  }
+  if (fluentAssetRelativePath("root-1.1/fonts/a.ttf") != null) { return 31i32 }
+  1i32
+}
+
+// -----------------------------------------------------------------------------
+// SVG reader
+// -----------------------------------------------------------------------------
+
+private fun svg20(body: &String): String =
+  "<svg width='20' height='20' viewBox='0 0 20 20' fill='none'>$body</svg>"
+
+// Layers as `alpha:verbs` joined with spaces (`255:MLLZ 128:MCZ`), or `!reason` when rejected.
+private fun describeSvg(text: &String): String {
+  val parsed = svgIconParse(text)
+  when (parsed) {
+    is Err -> "!${svgRejectReason(parsed.error)}"
+    is Ok -> {
+      val layers = parsed.value.layers.share()
+      var output = stringBuilder()
+      for (layerIndex in 0u64 until layers.len) {
+        if (layerIndex > 0u64) { output.add(" ") }
+        output.add("${layers[layerIndex].alpha}:")
+        for (verbIndex in 0u64 until layers[layerIndex].verbs.len) {
+          output.add(when (layers[layerIndex].verbs[verbIndex]) {
+            PathVerb.Move -> "M"
+            PathVerb.Line -> "L"
+            PathVerb.Quad -> "Q"
+            PathVerb.Cubic -> "C"
+            PathVerb.Close -> "Z"
+          })
+        }
+      }
+      output.build()
+    }
+  }
+}
+
+private fun readsAs(body: &String, expected: &String): Bool = describeSvg(svg20(body)) == expected
+
+private fun rejects(body: &String, reject: SvgReject): Bool =
+  readsAs(body, "!${svgRejectReason(reject)}")
+
+export fun svgLayerSmoke(): I32 {
+  val basePath = "<path d='M1 1H5V5Z' fill='#212121'/>"
+  val disjoint = "<path d='M6 6H9V9Z' fill='#242424'/>"
+  val touching = "<path d='M5 1H9V5Z' fill='#212121'></path>"
+  val overlapping = "<path d='M4 4H9V9Z' fill='#212121'/>"
+
+  if (!readsAs(basePath, "255:MLLZ")) { return 10i32 }
+  if (!readsAs("$basePath$disjoint", "255:MLLZMLLZ")) { return 11i32 }
+  if (!readsAs("$basePath$touching", "255:MLLZMLLZ")) { return 12i32 }
+  if (!readsAs("$basePath$overlapping", "255:MLLZ 255:MLLZ")) { return 13i32 }
+  // The third path overlaps the first, so it must not join the layer holding both
+  if (!readsAs("$basePath$disjoint<path d='M2 2H3V3Z' fill='#212121'/>", "255:MLLZMLLZ 255:MLLZ")) {
+    return 14i32
+  }
+  // Boxes come from control points: this curve's handle reaches into the first path
+  if (!readsAs("$basePath<path d='M6 6Q3 3 9 6Z' fill='#212121'/>", "255:MLLZ 255:MQZ")) {
+    return 15i32
+  }
+
+  // Opacity: multiplied through groups, and a different alpha starts a new layer
+  if (!readsAs("<g opacity='0.5'>$basePath</g>$disjoint", "128:MLLZ 255:MLLZ")) { return 20i32 }
+  if (!readsAs("<g opacity='.5'><g opacity='0.5'>$basePath</g></g>", "64:MLLZ")) { return 21i32 }
+  if (
+    !readsAs(
+      "<g opacity='0.5'><path d='M1 1H5V5Z' fill='#212121' opacity='0.5' fill-opacity='0.5'/></g>",
+      "32:MLLZ"
+    )
+  ) {
+    return 22i32
+  }
+  if (!readsAs("<g opacity='0.5'>$basePath$disjoint</g>", "128:MLLZMLLZ")) { return 23i32 }
+  if (!readsAs("<g opacity='7'>$basePath</g>", "255:MLLZ")) { return 24i32 }
+
+  // Rectangles
+  val rectangleSvg = svg20("<rect x='2' y='3' width='4' height='5' fill='#212121'/>")
+  if (describeSvg(rectangleSvg) != "255:MLLLZ") { return 30i32 }
+  val rectangle = svgIconParse(rectangleSvg).ok() ?: return 31i32
+  if (rectangle.size != 20u32) { return 32i32 }
+  val expected = svgIconParse(svg20("<path d='M2 3L6 3L6 8L2 8Z' fill='#212121'/>")).ok()
+    ?: return 33i32
+  for (i in 0u64 until 8u64) {
+    if (rectangle.layers[0u64].coordinates[i] != expected.layers[0u64].coordinates[i]) {
+      return 34i32
+    }
+  }
+
+  // Shapes that draw nothing are skipped
+  if (!readsAs("<path d='M0 0H20V20Z' fill='none'/>$basePath", "255:MLLZ")) { return 40i32 }
+  if (!readsAs("<path d='' fill='#212121'/>$basePath", "255:MLLZ")) { return 41i32 }
+  if (!readsAs("<path fill='#212121'/>$basePath", "255:MLLZ")) { return 42i32 }
+  if (!readsAs("<rect width='0' height='4' fill='#212121'/>$basePath", "255:MLLZ")) { return 43i32 }
+  if (!rejects("<path d='' fill='#212121'/>", SvgReject.NoShapes)) { return 44i32 }
+  if (!rejects("", SvgReject.NoShapes)) { return 45i32 }
+  1i32
+}
+
+export fun svgClipSmoke(): I32 {
+  val shape = "<g clip-path='url(#c)'><path d='M1 1H5V5Z' fill='#212121'/></g>"
+  val whole = "<defs><clipPath id='c'><rect width='20' height='20' fill='white'/></clipPath></defs>"
+  if (!readsAs("$shape$whole", "255:MLLZ")) { return 10i32 }
+  if (!readsAs("$whole$shape", "255:MLLZ")) { return 11i32 }
+  val larger = "<rect x='-1' y='-1' width='21' height='22'/>"
+  if (!readsAs("$shape<defs><clipPath id='c'>$larger</clipPath></defs>", "255:MLLZ")) {
+    return 12i32
+  }
+
+  val partial = "<rect width='10' height='20'/>"
+  if (!rejects("$shape<defs><clipPath id='c'>$partial</clipPath></defs>", SvgReject.PartialClip)) {
+    return 20i32
+  }
+  // Large enough, but shifted off the left edge
+  val shifted = "<rect x='-5' width='20' height='20'/>"
+  if (!rejects("$shape<defs><clipPath id='c'>$shifted</clipPath></defs>", SvgReject.PartialClip)) {
+    return 21i32
+  }
+  val two = "<rect width='20' height='20'/><rect width='20' height='20'/>"
+  if (!rejects("$shape<defs><clipPath id='c'>$two</clipPath></defs>", SvgReject.PartialClip)) {
+    return 22i32
+  }
+  val path = "<path d='M0 0H20V20H0Z'/>"
+  if (!rejects("$shape<defs><clipPath id='c'>$path</clipPath></defs>", SvgReject.PartialClip)) {
+    return 23i32
+  }
+  if (!rejects(shape, SvgReject.PartialClip)) { return 24i32 } // no such clipPath
+  1i32
+}
+
+export fun svgRejectSmoke(): I32 {
+  val pathAttribute = "d='M1 1H5V5Z'"
+  // Fills: only the two foreground grays
+  if (!readsAs("<path $pathAttribute fill='#212121'/>", "255:MLLZ")) { return 10i32 }
+  if (!rejects("<path $pathAttribute fill='#0078D4'/>", SvgReject.NotForegroundFill)) {
+    return 11i32
+  }
+  if (!rejects("<path $pathAttribute fill='url(#a)'/>", SvgReject.NotForegroundFill)) {
+    return 12i32
+  }
+  if (!rejects("<path $pathAttribute/>", SvgReject.NotForegroundFill)) { return 13i32 }
+  if (!rejects(
+    "<path $pathAttribute fill='#212121' fill-rule='evenodd'/>",
+    SvgReject.EvenOddFill
+  )) {
+    return 14i32
+  }
+  if (!readsAs("<path $pathAttribute fill='#212121' fill-rule='nonzero'/>", "255:MLLZ")) {
+    return 15i32
+  }
+
+  // Shape attributes
+  if (!rejects("<path $pathAttribute fill='#212121' stroke='#212121'/>", SvgReject.Stroke)) {
+    return 20i32
+  }
+  if (!readsAs("<path $pathAttribute fill='#212121' stroke='none'/>", "255:MLLZ")) { return 21i32 }
+  if (!rejects("<path $pathAttribute fill='#212121' transform='scale(2)'/>", SvgReject.Transform)) {
+    return 22i32
+  }
+  if (
+    !rejects("<path $pathAttribute fill='#212121' clip-path='url(#c)'/>", SvgReject.ClipOnShape)
+  ) {
+    return 23i32
+  }
+  if (!rejects("<path $pathAttribute fill='#212121' mask='url(#m)'/>", SvgReject.Mask)) {
+    return 24i32
+  }
+  val rectanglePrefix = "<rect width='4' height='4' fill='#212121'"
+  if (!rejects("$rectanglePrefix rx='1'/>", SvgReject.RoundedRect)) { return 25i32 }
+  if (!rejects("$rectanglePrefix ry='1'/>", SvgReject.RoundedRect)) { return 26i32 }
+  if (!rejects("$rectanglePrefix x='a'/>", SvgReject.InvalidNumber)) { return 27i32 }
+  if (!rejects("$rectanglePrefix opacity='nan'/>", SvgReject.InvalidNumber)) { return 28i32 }
+
+  // Path data
+  if (!rejects("<path d='L1 1' fill='#212121'/>", SvgReject.InvalidPathData)) { return 30i32 }
+  if (!rejects("<path d='M1 1C2 2' fill='#212121'/>", SvgReject.InvalidPathData)) { return 31i32 }
+
+  // Groups and other elements
+  val shape = "<path $pathAttribute fill='#212121'/>"
+  if (!rejects("<g fill='#212121'>$shape</g>", SvgReject.GroupFill)) { return 40i32 }
+  if (!readsAs("<g fill='none'>$shape</g>", "255:MLLZ")) { return 41i32 }
+  if (!rejects("<g transform='scale(2)'>$shape</g>", SvgReject.Transform)) { return 42i32 }
+  if (!rejects("<g mask='url(#m)'>$shape</g>", SvgReject.Mask)) { return 43i32 }
+  if (!rejects("<g stroke='#212121'>$shape</g>", SvgReject.Stroke)) { return 44i32 }
+  if (!rejects("$shape<circle r='2'/>", SvgReject.UnsupportedElement)) { return 45i32 }
+
+  // View boxes
+  val notOrigin = svgRejectReason(SvgReject.ViewBoxNotAtOrigin)
+  val notSquare = svgRejectReason(SvgReject.ViewBoxNotSquareInteger)
+  val missing = svgRejectReason(SvgReject.MissingViewBox)
+  if (describeSvg("<svg viewBox='1 0 20 20'>$shape</svg>") != "!$notOrigin") { return 50i32 }
+  if (describeSvg("<svg viewBox='0 0 20 16'>$shape</svg>") != "!$notSquare") { return 51i32 }
+  if (describeSvg("<svg viewBox='0 0 20.5 20.5'>$shape</svg>") != "!$notSquare") { return 52i32 }
+  if (describeSvg("<svg viewBox='0 0 0 0'>$shape</svg>") != "!$notSquare") { return 53i32 }
+  if (describeSvg("<svg viewBox='0 0 20'>$shape</svg>") != "!$missing") { return 54i32 }
+  if (describeSvg("<svg>$shape</svg>") != "!$missing") { return 55i32 }
+  if (describeSvg("<svg viewBox='0,0,20,20'>$shape</svg>") != "255:MLLZ") { return 56i32 }
+  1i32
+}
+
+export fun svgXmlSmoke(): I32 {
+  val shape = "<path d=\"M1 1H5V5Z\" fill='#212121' />"
+  val commented = "<!-- <path d='M0 0'> -->$shape<!-- > -->"
+  val document = "<?xml version='1.0'?>\n<!DOCTYPE svg>\n${svg20(commented)}\n"
+  if (describeSvg(document) != "255:MLLZ") { return 10i32 }
+  if (!readsAs("<title>A &amp; B</title>$shape", "255:MLLZ")) { return 11i32 }
+  // Quotes of the other kind and `>` may appear in values; names may be spread over lines
+  if (!readsAs("<path\n  d = 'M1 1H5V5Z'\n  id=\"it's > 1\"\n  fill=\"#212121\"\n/>", "255:MLLZ")) {
+    return 12i32
+  }
+
+  val malformed = "!${svgRejectReason(SvgReject.MalformedXml)}"
+  if (describeSvg("") != malformed) { return 20i32 }
+  if (describeSvg("<svg viewBox='0 0 20 20'>$shape") != malformed) { return 21i32 }
+  if (!readsAs("<g>$shape", malformed)) { return 22i32 }
+  if (!readsAs("<g>$shape</h>", malformed)) { return 23i32 }
+  if (!readsAs("<!-- $shape", malformed)) { return 24i32 }
+  if (!readsAs("<path d='M1 1 />", malformed)) { return 25i32 }
+  if (!readsAs("<path d=M1 />", malformed)) { return 26i32 }
+  if (!readsAs("<path d='M1 1' d='M2 2'/>", malformed)) { return 27i32 }
+  val twice = "${svg20(shape)}${svg20(shape)}"
+  if (describeSvg(twice) != malformed) { return 28i32 }
+  if (describeSvg("<g/>") != "!${svgRejectReason(SvgReject.NotSvg)}") { return 29i32 }
+  1i32
+}
+
+// -----------------------------------------------------------------------------
+// Encoder & shared codec round-trip
+// -----------------------------------------------------------------------------
+
+private fun wireCodeMatchesVerb(code: U8, verb: PathVerb): Bool = when (verb) {
+  PathVerb.Move -> code == VERB_MOVE
+  PathVerb.Line -> code == VERB_LINE
+  PathVerb.Quad -> code == VERB_QUAD
+  PathVerb.Cubic -> code == VERB_CUBIC
+  PathVerb.Close -> code == VERB_CLOSE
+}
+
+// Whether `layers` survive encoding and decoding via the shared `codec` package, given
+// coordinates that are multiples of `1 / precision`.
+private fun roundTrips(layers: &Buf<SvgIconLayer>, precision: U32): Bool {
+  val encoded = fluentIconEncodeLayers(layers, precision) ?: return false
+  val decoded = fluentIconDecodeRaw(encoded, 20.0f32)
+  if (!decoded.ok || decoded.layers.len != layers.len) { return false }
+  val reencoded = fluentIconEncodeRaw(decoded, precision) ?: return false
+  if (reencoded != encoded) { return false }
+  for (layerIndex in 0u64 until layers.len) {
+    val decodedLayer = decoded.layers[layerIndex]
+    if (decodedLayer.alpha != layers[layerIndex].alpha) { return false }
+    if (decodedLayer.verbCount != layers[layerIndex].verbs.len) { return false }
+    if (decodedLayer.coordinateCount != layers[layerIndex].coordinates.len) { return false }
+    for (verbOffset in 0u64 until decodedLayer.verbCount) {
+      val code = decoded.verbCodes[decodedLayer.verbStart +% verbOffset]
+      if (!wireCodeMatchesVerb(code, layers[layerIndex].verbs[verbOffset])) { return false }
+    }
+    for (coordinateOffset in 0u64 until decodedLayer.coordinateCount) {
+      val coordinate = decoded.coordinates[decodedLayer.coordinateStart +% coordinateOffset]
+      if (coordinate != layers[layerIndex].coordinates[coordinateOffset]) { return false }
+    }
+  }
+  true
+}
+
+private fun varUint(value: U32): String {
+  var output = Bytes()
+  fluentIconPushVarUint(output, value)
+  String.fromUtf8(output) ?: ""
+}
+
+private fun singlePoint(x: F32, y: F32): Buf<SvgIconLayer> {
+  var verbs = Buf<PathVerb>()
+  verbs.push(PathVerb.Move)
+  var coordinates = Buf<F32>()
+  coordinates.push(x)
+  coordinates.push(y)
+  var layers = Buf<SvgIconLayer>()
+  layers.push(SvgIconLayer(255u8, verbs, coordinates))
+  layers
+}
+
+export fun encoderSmoke(): I32 {
+  if (varUint(0u32) != "?" || varUint(31u32) != "^") { return 10i32 }
+  if (varUint(32u32) != "_@" || varUint(255u32) != "~F") { return 11i32 }
+  if (varUint(1024u32) != "__@" || varUint(0xffff_ffffu32) != "~~~~~~B") { return 12i32 }
+  for (value in 0u32 until 200u32) {
+    if (fluentIconZigZag(fluentIconUnZigZag(value)) != value.toU64()) { return 13i32 }
+  }
+  if (fluentIconZigZag(-2147483648i64) != 0xffff_ffffu64) { return 14i32 }
+
+  // One layer with every verb and negative differences
+  val single = svgIconParse(
+    svg20("<path d='M12.5 3L2 1.25Q-3 4 1 8C5 9 -6.5 7 2 2Z' fill='#212121'/>")
+  ).ok() ?: return 20i32
+  if (single.layers.len != 1u64 || !roundTrips(single.layers, PRECISION)) { return 21i32 }
+  if (!roundTrips(single.layers, 4u32)) { return 22i32 }
+
+  // Layers of different alpha; differences run on across layers
+  val multiLayer = svgIconParse(
+    svg20(
+      "<path d='M19 19H2V5Z' fill='#212121'/><g opacity='0.5'><rect width='9' height='9' fill='#212121'/></g><path d='M1 1Q2 2 3 1' fill='#212121' opacity='0'/>"
+    )
+  ).ok() ?: return 23i32
+  if (multiLayer.layers.len != 3u64) { return 24i32 }
+  if (multiLayer.layers[1u64].alpha != 128u8 || multiLayer.layers[2u64].alpha != 0u8) {
+    return 25i32
+  }
+  if (!roundTrips(multiLayer.layers, PRECISION)) { return 26i32 }
+
+  // Known encoding, and rounding to the nearest step
+  if ((fluentIconEncodeLayers(singlePoint(1.0f32, -2.0f32), 1u32) ?: "") != "@@~F@?AB") {
+    return 30i32
+  }
+  if ((fluentIconEncodeLayers(singlePoint(1.2f32, -1.8f32), 1u32) ?: "") != "@@~F@?AB") {
+    return 31i32
+  }
+
+  // Input the decoder could not read back
+  if (fluentIconEncodeLayers(Buf<SvgIconLayer>()) != null) { return 40i32 }
+  if (fluentIconEncodeLayers(singlePoint(1.0f32, 1.0f32), 0u32) != null) { return 41i32 }
+  if (fluentIconEncodeLayers(singlePoint(1.0f32 / 0.0f32, 1.0f32)) != null) { return 42i32 }
+  if (fluentIconEncodeLayers(singlePoint(1.0e9f32, 1.0f32)) != null) { return 43i32 }
+  var verbs = Buf<PathVerb>()
+  verbs.push(PathVerb.Line)
+  var missingCoordinates = Buf<SvgIconLayer>()
+  missingCoordinates.push(SvgIconLayer(255u8, verbs, Buf<F32>()))
+  if (fluentIconEncodeLayers(missingCoordinates) != null) { return 44i32 }
+
+  // String literals
+  if ((fluentIconEscapeLiteral("a\\b\\\\~") ?: "") != "a\\\\b\\\\\\\\~") { return 50i32 }
+  if (fluentIconEscapeLiteral("a\"b") != null) { return 51i32 }
+  if (fluentIconEscapeLiteral("a\$b") != null) { return 52i32 }
+  if (fluentIconEscapeLiteral("a\nb") != null) { return 53i32 }
+  1i32
+}
+
+// Decoding and re-encoding golden official payloads directly via `codec` reproduces them byte for byte.
+export fun encoderCodecRoundTripSmoke(): I32 {
+  var payloads = Buf<String>()
+  payloads.push(
+    "__@@~FQ?B@@BB@@BB@@BB@@BC__S__DuP?iMiM?uP?__L__L?uP?iMiM?uP?uPhMiMtP?~~K??__L?uPhMiMtP?tP?hMhM?tP?~~K~~K?tP?hMhM?tP?tPiMhMuP?__L??~~K?tPiMhMuP?"
+  )
+  payloads.push(
+    "__@@~FG?B@BB@BC__C__R?tPiMhMuP?__]?uP?iMiM?uP?uPhMiMtP?~~\\?tP?hMhM?tP"
+  )
+  payloads.push(
+    "__@@~FP?B@@BBBB@@BB@B@BCsuMkhFoKoK?gSnKoKjhFkhFwqL?chG?{uE{uE?chG?uPhMiMtP?tP?hMhM?tP?vdFfyDfyDvdF?vqL?khFkhFoKoK?gSnKoKnKoKfS?nKnK~~G~~GnKnK?fSoKnK__H~~GoKnKgS?oKoK"
+  )
+  for (payloadIndex in 0u64 until payloads.len) {
+    val decoded = fluentIconDecodeRaw(payloads[payloadIndex], 20.0f32)
+    if (!decoded.ok) { return 11i32 }
+    val encoded = fluentIconEncodeRaw(decoded) ?: return 12i32
+    if (encoded != payloads[payloadIndex]) { return 13i32 }
+  }
+
+  // Raw codec rejects failed DecodedIconRaw and invalid wire verb codes
+  val invalidDecoded = DecodedIconRaw(Buf<U8>(), Buf<F32>(), Buf<DecodedIconLayer>(), false)
+  if (fluentIconEncodeRaw(invalidDecoded) != null) { return 14i32 }
+  var invalidVerbCodes = Buf<U8>()
+  invalidVerbCodes.push(VERB_MAX +% 1u8)
+  var invalidRawLayers = Buf<RawIconLayer>()
+  invalidRawLayers.push(RawIconLayer(255u8, invalidVerbCodes, Buf<F32>()))
+  if (fluentIconEncodeRawLayers(invalidRawLayers) != null) { return 15i32 }
+  1i32
+}
+
+// -----------------------------------------------------------------------------
+// Selection
+// -----------------------------------------------------------------------------
+
+private fun joinNames(names: &Buf<String>): String {
+  var output = stringBuilder()
+  for (i in 0u64 until names.len) {
+    if (i > 0u64) { output.add(" ") }
+    output.add(names[i])
+  }
+  output.build()
+}
+
+private fun nameSet(words: &String): Set<String> {
+  var output = Set<String>()
+  val list = words.split(" ")
+  for (i in 0u64 until list.size()) { output.add(list.at(i)) }
+  output
+}
+
+private fun syntheticAvailableCurated(): Set<String> {
+  var output = Set<String>()
+  val core = curatedGalleryAndCoreIcons()
+  for (name in core) {
+    output.add(name.share())
+    if (name.endsWith("Regular")) {
+      val stem = name.slice(0u64, name.len - 7u64) ?: ""
+      output.add("${stem}Filled")
+    } else if (name.endsWith("Filled")) {
+      val stem = name.slice(0u64, name.len - 6u64) ?: ""
+      output.add("${stem}Regular")
+    }
+  }
+  val stems16 = curatedControlStems16()
+  for (stem in stems16) {
+    output.add("${stem}16Regular")
+    output.add("${stem}16Filled")
+  }
+  val stems20 = curatedStems20()
+  for (stem in stems20) {
+    output.add("${stem}20Regular")
+    output.add("${stem}20Filled")
+  }
+  val extras = curatedExtras24()
+  for (name in extras) { output.add(name.share()) }
+  output
+}
+
+export fun selectionSmoke(): I32 {
+  if (curatedGalleryAndCoreIcons().len != 149u64) { return 10i32 }
+  if (curatedControlStems16().len != 32u64) { return 11i32 }
+  if (curatedStems20().len != 202u64) { return 12i32 }
+  if (curatedExtras24().len != 13u64) { return 13i32 }
+
+  // Non-curated extras are excluded by the default curated selection
+  val expectedCurated = syntheticAvailableCurated()
+  var available = expectedCurated.share()
+  available.add("Aardvark20Regular")
+  available.add("Add48Regular")
+  available.add("TextBold20Regular_ko")
+  val curated = selectIconNames(available, IconSelection())
+  if (curated.len != expectedCurated.len) { return 14i32 }
+  for (name in curated) {
+    if (!expectedCurated.contains(name)) { return 15i32 }
+  }
+  if (!curated.isSorted()) { return 16i32 }
+  if (curatedMissingIcons(available).len != 0u64) { return 17i32 }
+  available.remove("Mail32Light")
+  if (joinNames(curatedMissingIcons(available)) != "Mail32Light") { return 18i32 }
+
+  // Counterparts for gallery icons, both styles for stems, exact names for 24px extras
+  val few = nameSet(
+    "Mail48Regular Mail48Filled Mail48Light Edit16Filled Edit28Filled Wrench20Regular Flag24Filled Wrench24Filled"
+  )
+  if (
+    joinNames(selectIconNames(few, IconSelection())) !=
+      "Edit16Filled Flag24Filled Mail48Filled Mail48Regular Wrench20Regular"
+  ) {
+    return 20i32
+  }
+  val all = selectIconNames(few, IconSelection(includeAll = true))
+  if (all.len != few.len || !all.isSorted()) { return 21i32 }
+  if (
+    joinNames(selectIconNames(few, IconSelection(includeAll = true, limit = 2u64))) !=
+      "Edit16Filled Edit28Filled"
+  ) {
+    return 22i32
+  }
+  if (selectIconNames(few, IconSelection(limit = 0u64)).len != 0u64) { return 23i32 }
+  // A filter searches every available icon, not just the curated ones
+  if (
+    joinNames(selectIconNames(few, IconSelection(filter = "WRENCH"))) !=
+      "Wrench20Regular Wrench24Filled"
+  ) {
+    return 24i32
+  }
+  if (joinNames(selectIconNames(few, IconSelection(false, "^mail", 1u64))) != "Mail48Filled") {
+    return 25i32
+  }
+
+  // Filter syntax
+  val name = "ArrowLeft20Regular"
+  if (!iconNameMatches(name, "") || !iconNameMatches(name, "left20")) { return 30i32 }
+  if (iconNameMatches(name, "right")) { return 31i32 }
+  if (!iconNameMatches(name, "arrow*regular") || iconNameMatches(name, "left*")) { return 32i32 }
+  if (!iconNameMatches(name, "arrowleft??regular")) { return 33i32 }
+  if (iconNameMatches(name, "arrowleft?regular")) { return 34i32 }
+  if (!iconNameMatches(name, "^arrow") || iconNameMatches(name, "^left")) { return 35i32 }
+  if (!iconNameMatches(name, "regular\$") || iconNameMatches(name, "left\$")) { return 36i32 }
+  if (!iconNameMatches(name, "^arrow*20") || !iconNameMatches(name, "^*left20regular\$")) {
+    return 37i32
+  }
+  if (!iconNameMatches(name, "home|^arrow") || iconNameMatches(name, "home|^left|")) {
+    return 38i32
+  }
+  1i32
+}
+
+// -----------------------------------------------------------------------------
+// Code generation
+// -----------------------------------------------------------------------------
+
+private fun lineHorizontalSvg(): String =
+  "<svg width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<path d=\"M2 9.5C2 9.22386 2.22386 9 2.5 9H17.5C17.7761 9 18 9.22386 18 9.5C18 9.77614 17.7761 10 17.5 10H2.5C2.22386 10 2 9.77614 2 9.5Z\" fill=\"#212121\"/>\n</svg>\n"
+
+private fun sampleIcon(name: String, encoded: String, mirrored: Bool): GeneratedIcon =
+  GeneratedIcon(
+    name,
+    "ic_fluent_sample",
+    16u32,
+    FluentSystemIconStyle.Filled,
+    mirrored,
+    encoded
+  )
+
+private fun expectedPrelude(): String {
+  val source = "from Microsoft Fluent UI System Icons 1.1.347\n"
+  val commit = "6c2c9075cf8952ef48369b2475233b6e9761efed"
+  val url = "https://github.com/microsoft/fluentui-system-icons"
+  val origin =
+    "// <auto-generated>\n// Generated by tools/icon_gen $source// ($url, commit $commit),\n"
+  val license =
+    "// Copyright (c) 2020 Microsoft Corporation, MIT License (see THIRD-PARTY-NOTICES.md).\n"
+  val note = "// Do not edit by hand; regenerate with tools/icon_gen.\n// </auto-generated>\n\n"
+  "$origin$license${note}package cuju.icons.fluent\n\nimport self.*\n\n"
+}
+
+private fun buildErrorOf(official: &String, svg: &String): IconBuildError? {
+  val built = buildGeneratedIcon(official, svg, null)
+  when (built) {
+    is Ok -> null
+    is Err -> Some(built.error)
+  }
+}
+
+export fun buildIconSmoke(): I32 {
+  // An official file produces the exact golden encoding, including a backslash, and decodes cleanly
+  val official = "ic_fluent_line_horizontal_1_20_regular"
+  val expectedEncoded = "__@@~FG?B@BB@BC__C__R?tPiMhMuP?__]?uP?iMiM?uP?uPhMiMtP?~~\\?tP?hMhM?tP"
+  val built = buildGeneratedIcon(official, lineHorizontalSvg(), null).ok() ?: return 10i32
+  if (built.name != "LineHorizontal120Regular" || built.official != official) { return 11i32 }
+  if (built.size != 20u32 || built.style != FluentSystemIconStyle.Regular) { return 12i32 }
+  if (built.mirroredWhenRtl || built.encoded != expectedEncoded) { return 13i32 }
+  if (!built.encoded.contains("\\")) { return 14i32 }
+  val decoded = fluentIconDecodeRaw(built.encoded, 20.0f32)
+  if (!decoded.ok || decoded.layers.len != 1u64) { return 14i32 }
+
+  val mirrored = buildGeneratedIcon(official, lineHorizontalSvg(), Some("mirror")).ok()
+    ?: return 15i32
+  if (!mirrored.mirroredWhenRtl) { return 16i32 }
+
+  val badName = buildErrorOf("line_20_regular", lineHorizontalSvg()) ?: return 20i32
+  if (badName != IconBuildError.InvalidName) { return 21i32 }
+  val badSvg = buildErrorOf(official, "<svg") ?: return 22i32
+  if (badSvg != IconBuildError.Rejected(SvgReject.MalformedXml)) { return 23i32 }
+  1i32
+}
+
+export fun codegenSmoke(): I32 {
+  val defaultManifest = defaultSourceManifest()
+  var icons = Buf<GeneratedIcon>()
+  icons.push(sampleIcon("Zoom16Filled", "@@", true))
+  icons.push(sampleIcon("Add16Filled", "a\\b", false))
+  icons.push(sampleIcon("Box16Filled", "@@", false))
+  val files = generateIconModules(icons, defaultManifest, 2u64) ?: return 10i32
+  if (files.len != 4u64) { return 11i32 }
+  if (files[0u64].fileName != "icons_00_a_b.clvr") { return 12i32 }
+  if (files[1u64].fileName != "icons_01_z_z.clvr") { return 13i32 }
+  if (files[2u64].fileName != "catalog_buckets.clvr") { return 14i32 }
+  if (files[3u64].fileName != "catalog_index.clvr") { return 15i32 }
+
+  val prelude = expectedPrelude()
+  val comment = "/// Zoom16Filled (16px, Filled): `ic_fluent_sample`.\n"
+  val head = "fun fluentIconZoom16Filled(): FluentSystemIcon =\n  FluentSystemIcon(\n"
+  val arguments =
+    "    \"Zoom16Filled\",\n    16u32,\n    FluentSystemIconStyle.Filled,\n    true,\n"
+  val tail = "    \"@@\"\n  )\n"
+  // Named icon modules contain ONLY icon accessors — no catalog dispatch functions
+  if (files[1u64].text != "$prelude$comment$head$arguments$tail") {
+    return 20i32
+  }
+  if (files[0u64].text.contains("generatedBucket_")) { return 21i32 }
+  if (files[1u64].text.contains("generatedBucket_")) { return 21i32 }
+  if (!files[0u64].text.contains("    \"a\\\\b\"\n")) { return 22i32 }
+
+  // Catalog buckets module holds both `_at` and `_meta_at` dispatch tables
+  val bucketsText = files[2u64].text.share()
+  if (!bucketsText.contains("internal fun generatedBucket_00_a_b_at(localIndex: U64)")) {
+    return 23i32
+  }
+  if (!bucketsText.contains("    1u64 -> Some(fluentIconBox16Filled())\n")) { return 24i32 }
+  if (!bucketsText.contains("internal fun generatedBucket_00_a_b_meta_at(localIndex: U64)")) {
+    return 25i32
+  }
+  if (
+    !bucketsText.contains(
+      "    0u64 -> Some(FluentIconMeta(\"Add16Filled\", 16u32, FluentSystemIconStyle.Filled))\n"
+    )
+  ) {
+    return 26i32
+  }
+  if (!bucketsText.contains("internal fun generatedBucket_01_z_z_meta_at(localIndex: U64)")) {
+    return 27i32
+  }
+
+  // Catalog index module dispatches both full icons and lightweight metadata
+  val count = "internal const GENERATED_FLUENT_ICON_COUNT: U64 = 3u64\n\n"
+  val functionAt = "internal fun generatedCatalogAt(index: U64): FluentSystemIcon? {\n"
+  val firstAt = "  if (index < 2u64) {\n    generatedBucket_00_a_b_at(index)\n  }"
+  val secondAt = " else if (index < 3u64) {\n    generatedBucket_01_z_z_at(index -% 2u64)\n  }"
+  val functionMetadata = "\ninternal fun generatedCatalogMetaAt(index: U64): FluentIconMeta? {\n"
+  val firstMetadata = "  if (index < 2u64) {\n    generatedBucket_00_a_b_meta_at(index)\n  }"
+  val secondMetadata =
+    " else if (index < 3u64) {\n    generatedBucket_01_z_z_meta_at(index -% 2u64)\n  }"
+  val elseNull = " else {\n    null\n  }\n}\n"
+  if (
+    files[3u64].text !=
+      "$prelude$count$functionAt$firstAt$secondAt$elseNull$functionMetadata$firstMetadata$secondMetadata$elseNull"
+  ) {
+    return 28i32
+  }
+
+  // Buckets: equal runs, never more than there are icons
+  if (partitionIcons(icons, 0u64).len != 1u64) { return 30i32 }
+  if (partitionIcons(icons).len != 3u64) { return 31i32 }
+  var many = Buf<GeneratedIcon>()
+  for (_ in 0u64 until 571u64) { many.push(sampleIcon("Add16Filled", "@@", false)) }
+  val buckets = partitionIcons(many)
+  if (buckets.len != 8u64 || buckets[0u64].end != 72u64) { return 32i32 }
+  if (buckets[7u64].start != 504u64 || buckets[7u64].end != 571u64) { return 33i32 }
+  val twelve = partitionIcons(many, 12u64)
+  if (twelve.len != 12u64 || twelve[11u64].label != "11_a_a") { return 34i32 }
+
+  // Nothing selected still gives a valid catalog
+  val empty = generateIconModules(Buf<GeneratedIcon>(), defaultManifest) ?: return 40i32
+  if (
+    empty.len != 1u64 ||
+      !empty[0u64].text.contains("generatedCatalogAt(index: U64): FluentSystemIcon? {\n  null\n}\n") ||
+      !empty[0u64].text.endsWith("generatedCatalogMetaAt(index: U64): FluentIconMeta? {\n  null\n}\n")
+  ) {
+    return 41i32
+  }
+
+  if (generateIconModules(many, defaultManifest) != null) { return 42i32 } // duplicate names
+  var unsafeData = Buf<GeneratedIcon>()
+  unsafeData.push(sampleIcon("Add16Filled", "a\"", false))
+  if (generateIconModules(unsafeData, defaultManifest) != null) { return 43i32 }
+
+  // Custom manifest with explicit version and commit propagates into all generated preludes
+  val customSha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  val customVersionManifest = SourceManifest(
+    "https://mirror.example/fluent-1.1.350.tar.gz",
+    "",
+    customSha256.share(),
+    "1.1.350",
+    "deadbeef1234567890abcdef1234567890abcdef"
+  )
+  val customVersionFiles = generateIconModules(icons, customVersionManifest, 2u64) ?: return 44i32
+  for (fileIndex in 0u64 until customVersionFiles.len) {
+    val fileText = customVersionFiles[fileIndex].text.share()
+    if (!fileText.contains("Microsoft Fluent UI System Icons 1.1.350\n")) { return 45i32 }
+    if (!fileText.contains("commit deadbeef1234567890abcdef1234567890abcdef),\n")) { return 46i32 }
+    if (fileText.contains("1.1.347") || fileText.contains(fluentIconsCommit())) { return 47i32 }
+  }
+
+  // Custom manifest with omitted version/commit emits generic attribution without stale default metadata
+  val genericManifest = parseSourceManifest(
+    "{\"url\":\"https://mirror.example/custom.tar.gz\",\"contentSha256\":\"$customSha256\"}"
+  ).ok() ?: return 48i32
+  val genericFiles = generateIconModules(icons, genericManifest, 2u64) ?: return 49i32
+  for (fileIndex in 0u64 until genericFiles.len) {
+    val fileText = genericFiles[fileIndex].text.share()
+    if (fileText.contains("1.1.347") || fileText.contains(fluentIconsCommit())) { return 50i32 }
+    if (!fileText.contains("https://mirror.example/custom.tar.gz")) { return 51i32 }
+    if (!fileText.contains("contentSha256 $customSha256")) { return 52i32 }
+  }
+
+  // Minimal custom manifest omitting url/version/commit must not leak default commit URL either
+  val minimalCustomManifest = parseSourceManifest(
+    "{\"contentSha256\":\"$customSha256\"}"
+  ).ok() ?: return 53i32
+  val minimalCustomFiles = generateIconModules(icons, minimalCustomManifest, 2u64) ?: return 54i32
+  for (fileIndex in 0u64 until minimalCustomFiles.len) {
+    val fileText = minimalCustomFiles[fileIndex].text.share()
+    if (fileText.contains("1.1.347") || fileText.contains(fluentIconsCommit())) { return 55i32 }
+    if (!fileText.contains("(contentSha256 $customSha256),")) { return 56i32 }
+  }
+  1i32
+}
+
+/// Runs every check: 1 on success, otherwise `group * 1000 + code`.
+export fun coreSmoke(): I32 {
+  val naming = namingSmoke()
+  if (naming != 1i32) { return 1000i32 + naming }
+  val filter = assetFilterSmoke()
+  if (filter != 1i32) { return 2000i32 + filter }
+  val layers = svgLayerSmoke()
+  if (layers != 1i32) { return 3000i32 + layers }
+  val clips = svgClipSmoke()
+  if (clips != 1i32) { return 4000i32 + clips }
+  val rejected = svgRejectSmoke()
+  if (rejected != 1i32) { return 5000i32 + rejected }
+  val xmlResult = svgXmlSmoke()
+  if (xmlResult != 1i32) { return 6000i32 + xmlResult }
+  val encoder = encoderSmoke()
+  if (encoder != 1i32) { return 7000i32 + encoder }
+  val roundTrip = encoderCodecRoundTripSmoke()
+  if (roundTrip != 1i32) { return 8000i32 + roundTrip }
+  val selection = selectionSmoke()
+  if (selection != 1i32) { return 9000i32 + selection }
+  val build = buildIconSmoke()
+  if (build != 1i32) { return 10000i32 + build }
+  val codeGeneration = codegenSmoke()
+  if (codeGeneration != 1i32) { return 11000i32 + codeGeneration }
+  1i32
+}
+
+test "icon_gen naming" { checkEq(namingSmoke(), 1i32) }
+
+test "icon_gen asset filter" { checkEq(assetFilterSmoke(), 1i32) }
+
+test "icon_gen svg layers" { checkEq(svgLayerSmoke(), 1i32) }
+
+test "icon_gen svg clips" { checkEq(svgClipSmoke(), 1i32) }
+
+test "icon_gen svg rejections" { checkEq(svgRejectSmoke(), 1i32) }
+
+test "icon_gen svg xml" { checkEq(svgXmlSmoke(), 1i32) }
+
+test "icon_gen encoder" { checkEq(encoderSmoke(), 1i32) }
+
+test "icon_gen encoder codec round trip" { checkEq(encoderCodecRoundTripSmoke(), 1i32) }
+
+test "icon_gen selection" { checkEq(selectionSmoke(), 1i32) }
+
+test "icon_gen build icon" { checkEq(buildIconSmoke(), 1i32) }
+
+test "icon_gen codegen" { checkEq(codegenSmoke(), 1i32) }

@@ -1,0 +1,959 @@
+import cuju.*
+import cuju.icons.fluent.*
+import std.*
+
+// =============================================================================
+// `cuju-icons-fluent` End-to-End Smoke Suite (`tests/icons_smoke.clvr`)
+// Verifies:
+//   1. Pure encoded icon path decoder (zigzag, single-layer, multi-layer,
+//      Quad/Cubic/Move/Line/Close, invalid-input rejection, SVG serialization).
+//   2. Catalog integrity (ordinal sort, count, lightweight metadata, O(log N)
+//      find, case-insensitive search + style filter, real gallery & control icons).
+//   3. RTL horizontal mirror transform (`mirroredWhenRtl && isRtl`).
+//   4. `GpuScene` + `PaintSink` dual-backend rendering across Light/Dark/HC/RTL
+//      with Fast == Naive parity, retained memo hits, distinct mirrored `DefinePath`
+//      IDs, and payload-fingerprinted path IDs for same-name custom icons.
+// =============================================================================
+
+private fun approxEq(left: F32, right: F32, epsilon: F32): Bool {
+  val difference = left - right
+  val absoluteDifference = if (difference < 0.0f32) { -difference } else { difference }
+  absoluteDifference <= epsilon
+}
+
+private fun isDefinePathOp(operation: &PaintOp): Bool = when (operation) {
+  is PaintOp.DefinePath -> true
+  else -> false
+}
+
+private fun isDrawPathOp(operation: &PaintOp): Bool = when (operation) {
+  is PaintOp.DrawPath -> true
+  else -> false
+}
+
+private fun drawPathIdOf(operation: &PaintOp): U32 = when (operation) {
+  is PaintOp.DrawPath -> operation.pathId
+  else -> 0u32
+}
+
+private fun drawPathIsStrokeOf(operation: &PaintOp): U32 = when (operation) {
+  is PaintOp.DrawPath -> operation.isStroke
+  else -> 99u32
+}
+
+private fun definePathSvgLenOf(operation: &PaintOp): U64 = when (operation) {
+  is PaintOp.DefinePath -> operation.svg.len
+  else -> 0u64
+}
+
+private fun buildIconsSampleUi(ui: &mut Ui) {
+  ui.column(Style(id = "sysicons.root", pad = 8.0f32, gap = 6.0f32)) {
+    row(Style(id = "sysicons.row1", gap = 8.0f32, align = Align.Center)) {
+      fluentSystemIcon("ic.add", fluentIconAdd20Regular())
+      fluentSystemIcon("ic.add.fill", fluentIconAdd20Filled(), 24.0f32, 0x0078_d4ffu32)
+      fluentSystemIcon("ic.home", fluentIconHome20Regular())
+      fluentSystemIcon("ic.settings", fluentIconSettings16Regular(), 20.0f32)
+      fluentSystemIcon("ic.a11y", fluentIconAccessibility20Regular())
+      fluentSystemIcon("ic.mail.light", fluentIconMail32Light(), 24.0f32)
+    }
+    row(Style(id = "sysicons.row2", gap = 8.0f32, align = Align.Center)) {
+      fluentSystemIcon("ic.reply", fluentIconArrowReply20Regular())
+      fluentSystemIcon("ic.send", fluentIconSend20Regular())
+      fluentSystemIcon("ic.check", fluentIconCheckmarkCircle20Filled(), 20.0f32)
+      fluentSystemIcon("ic.tree", fluentIconTextBulletListTree20Regular(), 20.0f32)
+      fluentSystemIcon("ic.win", fluentIconWindowMultiple20Regular(), 20.0f32)
+      val customBounds = allocRect(18.0f32, 18.0f32)
+      fluentSystemIconDrawAt(fluentIconStar20Filled(), customBounds, 0xffb9_00ffu32)
+    }
+  }
+}
+
+private fun buildMemoIconsUiWith(
+  ui: &mut Ui,
+  firstIcon: &FluentSystemIcon,
+  homeSizePixels: F32,
+  homeColorRgba8: U32,
+  rtl: Bool
+) {
+  ui.withDirection(rtl) {
+    row(Style(id = "sysicons.memo.row", gap = 8.0f32, align = Align.Start)) {
+      fluentSystemIcon("ic.memo.add", firstIcon)
+      fluentSystemIcon("ic.memo.home", fluentIconHome20Regular(), homeSizePixels, homeColorRgba8)
+      fluentSystemIcon("ic.memo.reply", fluentIconArrowReply20Regular())
+    }
+  }
+}
+
+private fun buildMemoIconsUi(ui: &mut Ui) {
+  buildMemoIconsUiWith(ui, fluentIconAdd20Regular(), 24.0f32, 0x0078_d4ffu32, false)
+}
+
+private fun scenePrimitivesSnapshot(scene: &GpuScene): Bytes {
+  var output = Bytes()
+  val _ = sceneSerializeWithoutDamage(scene, output)
+  output
+}
+
+private fun firstDrawPathId(paint: &Bytes): U32 {
+  var offset = 0u64
+  while (offset < paint.len) decreases (paint.len - offset) {
+    val decoded = decodePaintOp(paint, offset) ?: break
+    if (isDrawPathOp(decoded.operation)) {
+      return drawPathIdOf(decoded.operation)
+    }
+    if (decoded.nextOffset <= offset) { break }
+    offset = decoded.nextOffset
+  }
+  0u32
+}
+
+private fun countDrawPathOps(paint: &Bytes): U32 {
+  var count = 0u32
+  var offset = 0u64
+  while (offset < paint.len) decreases (paint.len - offset) {
+    val decoded = decodePaintOp(paint, offset) ?: break
+    if (isDrawPathOp(decoded.operation)) {
+      count = count +% 1u32
+    }
+    if (decoded.nextOffset <= offset) { break }
+    offset = decoded.nextOffset
+  }
+  count
+}
+
+private fun drawPathColorOf(operation: &PaintOp): U32? = when (operation) {
+  is PaintOp.DrawPath -> Some(operation.colorRgba8)
+  else -> null
+}
+
+private fun firstDrawPathColor(paint: &Bytes): U32? {
+  var offset = 0u64
+  while (offset < paint.len) decreases (paint.len - offset) {
+    val decoded = decodePaintOp(paint, offset) ?: break
+    val color = drawPathColorOf(decoded.operation)
+    if (color != null) { return Some(color) }
+    if (decoded.nextOffset <= offset) { break }
+    offset = decoded.nextOffset
+  }
+  null
+}
+
+export fun iconsSmoke(): I32 {
+  // -------------------------------------------------------------------------
+  // 1. Pure UnZigZag & malformed-input rejection
+  // -------------------------------------------------------------------------
+  if (fluentIconUnZigZag(0u32) != 0i64) { return 10i32 }
+  if (fluentIconUnZigZag(1u32) != -1i64) { return 11i32 }
+  if (fluentIconUnZigZag(2u32) != 1i64) { return 12i32 }
+  if (fluentIconUnZigZag(3u32) != -2i64) { return 13i32 }
+  if (fluentIconUnZigZag(4u32) != 2i64) { return 14i32 }
+  if (fluentIconUnZigZag(19u32) != -10i64) { return 15i32 }
+
+  if (fluentIconDecodePath("").valid) { return 16i32 }
+  if (fluentIconDecodePath("!!!").valid) { return 17i32 }
+  if (fluentIconDecodePath("??").valid) { return 18i32 } // precision == 0
+  if (fluentIconDecodePath("@?").valid) { return 19i32 } // layerCount == 0
+  if (fluentIconDecodePath("@A~F@D").valid) { return 20i32 } // invalid verb code 'D' (5)
+  val addIcon = fluentIconAdd20Regular()
+  // Trailing garbage byte must be rejected
+  var invalidBytes = Bytes()
+  invalidBytes.append(addIcon.encoded.utf8)
+  invalidBytes.push(63u8)
+  if (fluentIconDecodePathBytes(invalidBytes, 20.0f32, false).valid) { return 21i32 }
+
+  // -------------------------------------------------------------------------
+  // 2. Synthetic 2-layer path (Move, Line, Quad, Cubic, Close + alpha 255/128)
+  // -------------------------------------------------------------------------
+  val multiLayerEncoded = "@A~FC_CD?@@C?@ABC??S??SNNK?AE@EBAB?B@"
+  val multiLayerDecoded = fluentIconDecodeLayers(multiLayerEncoded, 10.0f32, false)
+  if (!multiLayerDecoded.ok || multiLayerDecoded.layers.len != 2u64) { return 22i32 }
+  if (
+    multiLayerDecoded.layers[0u64].alpha != 255u8 ||
+      multiLayerDecoded.layers[0u64].verbCount != 4u64
+  ) {
+    return 23i32
+  }
+  if (
+    multiLayerDecoded.layers[1u64].alpha != 128u8 ||
+      multiLayerDecoded.layers[1u64].verbCount != 5u64
+  ) {
+    return 24i32
+  }
+  if (multiLayerDecoded.verbs.len != 9u64 || multiLayerDecoded.coordinates.len != 20u64) {
+    return 25i32
+  }
+  // First point (0,0), second point (10,0), third point (10,10)
+  if (
+    !approxEq(multiLayerDecoded.coordinates[0u64], 0.0f32, 0.001f32) ||
+      !approxEq(multiLayerDecoded.coordinates[2u64], 10.0f32, 0.001f32) ||
+      !approxEq(multiLayerDecoded.coordinates[5u64], 10.0f32, 0.001f32)
+  ) {
+    return 26i32
+  }
+  // SVG roundtrip check on layer 1 (contains M, L, Q, C, Z)
+  val layer1Commands = fluentIconLayerToSvgCmds(multiLayerDecoded, 1u64)
+  val layer1SvgBytes = fluentIconCmdsToSvgBytes(layer1Commands)
+  if (layer1SvgBytes.len == 0u64) { return 27i32 }
+  val reparsed = svgPathParseBytes(layer1SvgBytes)
+  if (!reparsed.valid || reparsed.verbs.len != 5u64) { return 28i32 }
+
+  // -------------------------------------------------------------------------
+  // 3. Real encoded icon decoding, single-layer zero-copy, triangulation & SVG serialization
+  // -------------------------------------------------------------------------
+  val addDecoded = fluentIconDecodeLayers(addIcon.encoded, 20.0f32, false)
+  if (!addDecoded.ok || addDecoded.layers.len != 1u64) { return 29i32 }
+  val addLayer0 = fluentIconLayerToSvgCmds(addDecoded, 0u64)
+  if (
+    !addLayer0.valid || addLayer0.verbs.len != addDecoded.verbs.len ||
+      addLayer0.coordinates.len != addDecoded.coordinates.len
+  ) {
+    return 29i32
+  }
+  val addCommands = fluentIconDecodePath(addIcon.encoded, 20.0f32, false)
+  if (!addCommands.valid || addCommands.verbs.len < 4u64 || addCommands.coordinates.len < 8u64) {
+    return 30i32
+  }
+  val addContours = pathFlattenCommands(
+    addCommands,
+    0.0f32,
+    0.0f32,
+    1.0f32,
+    PATH_FLATTEN_TOLERANCE
+  )
+  val addTriangulated = pathTriangulateFill(addContours)
+  if (addTriangulated.vertices.len == 0u64) { return 31i32 }
+  val addSvg = fluentIconCmdsToSvgBytes(addCommands)
+  val addReparsed = svgPathParseBytes(addSvg)
+  if (!addReparsed.valid || addReparsed.verbs.len != addCommands.verbs.len) { return 32i32 }
+
+  // -------------------------------------------------------------------------
+  // 4. RTL horizontal mirroring verification
+  // -------------------------------------------------------------------------
+  val replyIcon = fluentIconArrowReply20Regular()
+  if (!replyIcon.mirroredWhenRtl) { return 35i32 }
+  val viewBoxSize = replyIcon.size.toF32()
+  val ltrCommands = fluentIconDecodePath(replyIcon.encoded, viewBoxSize, false)
+  val rtlCommands = fluentIconDecodePath(replyIcon.encoded, viewBoxSize, true)
+  if (!ltrCommands.valid || !rtlCommands.valid) { return 36i32 }
+  if (
+    ltrCommands.verbs.len != rtlCommands.verbs.len ||
+      ltrCommands.coordinates.len != rtlCommands.coordinates.len
+  ) {
+    return 37i32
+  }
+  var coordinateIndex = 0u64
+  while (coordinateIndex +% 1u64 < ltrCommands.coordinates.len)
+    decreases (ltrCommands.coordinates.len - coordinateIndex) {
+      val ltrX = ltrCommands.coordinates[coordinateIndex]
+      val ltrY = ltrCommands.coordinates[coordinateIndex +% 1u64]
+      val rtlX = rtlCommands.coordinates[coordinateIndex]
+      val rtlY = rtlCommands.coordinates[coordinateIndex +% 1u64]
+      if (!approxEq(ltrX + rtlX, viewBoxSize, 0.002f32) || !approxEq(ltrY, rtlY, 0.002f32)) {
+        return 38i32
+      }
+      coordinateIndex = coordinateIndex +% 2u64
+    }
+  val unmirroredCopy = fluentSystemIconWithMirroredRtl(replyIcon, false)
+  if (unmirroredCopy.mirroredWhenRtl) { return 39i32 }
+
+  // -------------------------------------------------------------------------
+  // 5. Catalog integrity: count, metadata, lookup, binary search, style filter & decode sweep
+  // -------------------------------------------------------------------------
+  val total = fluentIconCatalogCount()
+  if (total < 250u64) { return 40i32 }
+  if (fluentIconCatalogAt(total) != null) { return 41i32 }
+  if (fluentIconCatalogMetaAt(total) != null) { return 41i32 }
+  if (fluentIconCatalogFind("DoesNotExist99Regular") != null) { return 42i32 }
+
+  // Verify specific gallery & control icons via catalog lookup
+  val foundAdd = fluentIconCatalogFind("Add20Regular") ?: return 43i32
+  if (foundAdd.size != 20u32 || foundAdd.style != FluentSystemIconStyle.Regular) { return 44i32 }
+  val foundLight = fluentIconCatalogFind("Mail32Light") ?: return 45i32
+  if (foundLight.size != 32u32 || foundLight.style != FluentSystemIconStyle.Light) { return 46i32 }
+  val foundCheck = fluentIconCatalogFind("CheckmarkCircle20Filled") ?: return 47i32
+  if (foundCheck.style != FluentSystemIconStyle.Filled) { return 48i32 }
+
+  // Verify every single catalog entry matches its lightweight metadata, decodes cleanly &
+  // round-trips through O(log N) metadata index lookup
+  for (i in 0u64 until total) {
+    val metadata = fluentIconCatalogMetaAt(i) ?: return 49i32
+    val entry = fluentIconCatalogAt(i) ?: return 50i32
+    if (metadata.name != entry.name || metadata.size != entry.size || metadata.style != entry.style) {
+      return 49i32
+    }
+    val lookedUp = fluentIconCatalogIndexOf(entry.name) ?: return 51i32
+    if (lookedUp != i) { return 52i32 }
+    val decoded = fluentIconDecodeLayers(entry.encoded, entry.size.toF32(), false)
+    if (!decoded.ok || decoded.layers.len == 0u64 || decoded.verbs.len == 0u64) { return 53i32 }
+  }
+
+  // Search tests (case-insensitive + style filter)
+  val chevronAny = fluentIconCatalogSearch("chevron", null)
+  val chevronRegular = fluentIconCatalogSearch("CHEVRON", Some(FluentSystemIconStyle.Regular))
+  val chevronFilled = fluentIconCatalogSearch("Chevron", Some(FluentSystemIconStyle.Filled))
+  if (chevronAny.len < 8u64 || chevronRegular.len == 0u64 || chevronFilled.len == 0u64) {
+    return 54i32
+  }
+  if (chevronRegular.len +% chevronFilled.len != chevronAny.len) { return 55i32 }
+
+  val lightOnly = fluentIconCatalogSearch("", Some(FluentSystemIconStyle.Light))
+  if (lightOnly.len == 0u64) { return 56i32 }
+  val noMatch = fluentIconCatalogSearch("zzz_nonexistent_icon_xyz", null)
+  if (noMatch.len != 0u64) { return 57i32 }
+
+  // -------------------------------------------------------------------------
+  // 6. GpuScene rendering across Light / Dark / HighContrast / RTL + Fast==Naive parity
+  // -------------------------------------------------------------------------
+  var fastRuntime = uiRuntimeNew(640u32, 360u32, 1.0f32, ThemeMode.Light)
+  var naiveRuntime = uiRuntimeNew(640u32, 360u32, 1.0f32, ThemeMode.Light)
+  var fastScene = Bytes()
+  var fastPaint = Bytes()
+  var fastCommands = Bytes()
+  var fastA11y = Bytes()
+  var naiveScene = Bytes()
+  var naivePaint = Bytes()
+  var naiveCommands = Bytes()
+  var naiveA11y = Bytes()
+
+  for (step in 0u32 until 4u32) {
+    val mode = if (step == 0u32) {
+      ThemeMode.Light
+    } else if (step == 1u32) {
+      ThemeMode.Dark
+    } else if (step == 2u32) {
+      ThemeMode.HighContrast
+    } else {
+      ThemeMode.Light
+    }
+    val rtl = step == 3u32
+    uiStepFast(
+      fastRuntime,
+      Bytes(),
+      RenderMode.GpuScene.discriminant,
+      fastScene,
+      fastPaint,
+      fastCommands,
+      fastA11y
+    ) {
+      setThemeMode(mode)
+      setRtl(rtl)
+      buildIconsSampleUi(this)
+    }
+    uiStepNaive(
+      naiveRuntime,
+      Bytes(),
+      RenderMode.GpuScene.discriminant,
+      naiveScene,
+      naivePaint,
+      naiveCommands,
+      naiveA11y
+    ) {
+      setThemeMode(mode)
+      setRtl(rtl)
+      buildIconsSampleUi(this)
+    }
+    if (
+      !scenesPrimitivesEq(fastRuntime.prevScene, naiveRuntime.prevScene) ||
+        !arenasLayoutEq(fastRuntime.prevArena, naiveRuntime.prevArena)
+    ) {
+      return 60i32 +% step.truncI32()
+    }
+    if (
+      fastRuntime.prevScene.pathFills.len < 12u64 ||
+        fastRuntime.prevScene.pathVertices.len == 0u64
+    ) {
+      return 65i32 +% step.truncI32()
+    }
+  }
+
+  // Verify retained memo hits & zero fullRebuilds on unchanged consecutive frames (GpuScene)
+  var memoFastRuntime = uiRuntimeNew(320u32, 120u32, 1.0f32, ThemeMode.Light)
+  var memoNaiveRuntime = uiRuntimeNew(320u32, 120u32, 1.0f32, ThemeMode.Light)
+  uiStepFast(
+    memoFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    buildMemoIconsUi(this)
+  }
+  uiStepNaive(
+    memoNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    buildMemoIconsUi(this)
+  }
+  val memoFrame2 = uiStepFast(
+    memoFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    buildMemoIconsUi(this)
+  }
+  uiStepNaive(
+    memoNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    buildMemoIconsUi(this)
+  }
+  if (memoFrame2.memoHits != 3u32) { return 691i32 }
+  if (memoFrame2.fullRebuilds != 0u32) { return 692i32 }
+  if (!scenesPrimitivesEq(memoFastRuntime.prevScene, memoNaiveRuntime.prevScene)) { return 693i32 }
+  if (!arenasLayoutEq(memoFastRuntime.prevArena, memoNaiveRuntime.prevArena)) { return 694i32 }
+
+  // Frame 3: mutate `icon.encoded` only (keeping identical name/size/style/mirroredWhenRtl)
+  val homeIcon = fluentIconHome20Regular()
+  val mutatedEncodedIcon = FluentSystemIcon(
+    addIcon.name.share(),
+    addIcon.size,
+    addIcon.style,
+    addIcon.mirroredWhenRtl,
+    homeIcon.encoded.share()
+  )
+  val sceneAfterFrame2 = scenePrimitivesSnapshot(memoFastRuntime.prevScene)
+  val memoFrame3 = uiStepFast(
+    memoFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 24.0f32, 0x0078_d4ffu32, false)
+  }
+  uiStepNaive(
+    memoNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 24.0f32, 0x0078_d4ffu32, false)
+  }
+  val sceneAfterFrame3 = scenePrimitivesSnapshot(memoFastRuntime.prevScene)
+  if (memoFrame3.memoHits != 2u32 || memoFrame3.fullRebuilds != 1u32) { return 695i32 }
+  if (sceneAfterFrame3 == sceneAfterFrame2) { return 696i32 }
+  if (!scenesPrimitivesEq(memoFastRuntime.prevScene, memoNaiveRuntime.prevScene)) { return 697i32 }
+  if (!arenasLayoutEq(memoFastRuntime.prevArena, memoNaiveRuntime.prevArena)) { return 698i32 }
+
+  // Frame 4: mutate `colorRgba8` on `ic.memo.home`
+  val memoFrame4 = uiStepFast(
+    memoFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 24.0f32, 0xd134_38ffu32, false)
+  }
+  uiStepNaive(
+    memoNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 24.0f32, 0xd134_38ffu32, false)
+  }
+  val sceneAfterFrame4 = scenePrimitivesSnapshot(memoFastRuntime.prevScene)
+  if (memoFrame4.memoHits != 2u32 || memoFrame4.fullRebuilds != 1u32) { return 699i32 }
+  if (sceneAfterFrame4 == sceneAfterFrame3) { return 700i32 }
+  if (!scenesPrimitivesEq(memoFastRuntime.prevScene, memoNaiveRuntime.prevScene)) { return 701i32 }
+  if (!arenasLayoutEq(memoFastRuntime.prevArena, memoNaiveRuntime.prevArena)) { return 702i32 }
+
+  // Frame 5: mutate `sizePixels` on `ic.memo.home`
+  val memoFrame5 = uiStepFast(
+    memoFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 32.0f32, 0xd134_38ffu32, false)
+  }
+  uiStepNaive(
+    memoNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 32.0f32, 0xd134_38ffu32, false)
+  }
+  val sceneAfterFrame5 = scenePrimitivesSnapshot(memoFastRuntime.prevScene)
+  if (memoFrame5.fullRebuilds == 0u32) { return 703i32 }
+  if (sceneAfterFrame5 == sceneAfterFrame4) { return 704i32 }
+  if (!scenesPrimitivesEq(memoFastRuntime.prevScene, memoNaiveRuntime.prevScene)) { return 705i32 }
+  if (!arenasLayoutEq(memoFastRuntime.prevArena, memoNaiveRuntime.prevArena)) { return 706i32 }
+
+  // Frame 6: mutate `isRtl` (invalidates mirrored `ic.memo.reply`)
+  val memoFrame6 = uiStepFast(
+    memoFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 32.0f32, 0xd134_38ffu32, true)
+  }
+  uiStepNaive(
+    memoNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 32.0f32, 0xd134_38ffu32, true)
+  }
+  val sceneAfterFrame6 = scenePrimitivesSnapshot(memoFastRuntime.prevScene)
+  if (memoFrame6.fullRebuilds == 0u32) { return 707i32 }
+  if (sceneAfterFrame6 == sceneAfterFrame5) { return 708i32 }
+  if (!scenesPrimitivesEq(memoFastRuntime.prevScene, memoNaiveRuntime.prevScene)) { return 709i32 }
+  if (!arenasLayoutEq(memoFastRuntime.prevArena, memoNaiveRuntime.prevArena)) { return 710i32 }
+
+  // Frame 7: unchanged repeat after invalidations restores full memo hits
+  val memoFrame7 = uiStepFast(
+    memoFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 32.0f32, 0xd134_38ffu32, true)
+  }
+  uiStepNaive(
+    memoNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    buildMemoIconsUiWith(this, mutatedEncodedIcon, 32.0f32, 0xd134_38ffu32, true)
+  }
+  val sceneAfterFrame7 = scenePrimitivesSnapshot(memoFastRuntime.prevScene)
+  if (memoFrame7.memoHits != 3u32) { return 711i32 }
+  if (memoFrame7.fullRebuilds != 0u32) { return 712i32 }
+  if (sceneAfterFrame7 != sceneAfterFrame6) { return 713i32 }
+  if (!scenesPrimitivesEq(memoFastRuntime.prevScene, memoNaiveRuntime.prevScene)) { return 714i32 }
+  if (!arenasLayoutEq(memoFastRuntime.prevArena, memoNaiveRuntime.prevArena)) { return 715i32 }
+
+  // Isolate `isRtl` invalidation with an identical rect (no Row layout shift)
+  var rtlFastRuntime = uiRuntimeNew(120u32, 120u32, 1.0f32, ThemeMode.Light)
+  var rtlNaiveRuntime = uiRuntimeNew(120u32, 120u32, 1.0f32, ThemeMode.Light)
+  uiStepFast(
+    rtlFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    withDirection(false) { fluentSystemIcon("ic.memo.rtl.only", replyIcon, 20.0f32) }
+  }
+  uiStepNaive(
+    rtlNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    withDirection(false) { fluentSystemIcon("ic.memo.rtl.only", replyIcon, 20.0f32) }
+  }
+  val sceneRtlBefore = scenePrimitivesSnapshot(rtlFastRuntime.prevScene)
+  val rtlFrame2 = uiStepFast(
+    rtlFastRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    withDirection(true) { fluentSystemIcon("ic.memo.rtl.only", replyIcon, 20.0f32) }
+  }
+  uiStepNaive(
+    rtlNaiveRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    withDirection(true) { fluentSystemIcon("ic.memo.rtl.only", replyIcon, 20.0f32) }
+  }
+  val sceneRtlAfter = scenePrimitivesSnapshot(rtlFastRuntime.prevScene)
+  if (rtlFrame2.memoHits != 0u32 || rtlFrame2.fullRebuilds != 1u32) { return 716i32 }
+  if (sceneRtlAfter == sceneRtlBefore) { return 717i32 }
+  if (!scenesPrimitivesEq(rtlFastRuntime.prevScene, rtlNaiveRuntime.prevScene)) { return 718i32 }
+  if (!arenasLayoutEq(rtlFastRuntime.prevArena, rtlNaiveRuntime.prevArena)) { return 719i32 }
+
+  // Verify 2-layer icon emits 2 path fills on GpuScene
+  val syntheticIcon = FluentSystemIcon(
+    "SyntheticTwoLayer10Regular",
+    10u32,
+    FluentSystemIconStyle.Regular,
+    false,
+    multiLayerEncoded
+  )
+  var multiLayerRuntime = uiRuntimeNew(200u32, 100u32, 1.0f32, ThemeMode.Light)
+  uiStepFast(
+    multiLayerRuntime,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIcon("ic.multi", syntheticIcon, 20.0f32, 0x2040_80ffu32)
+  }
+  if (multiLayerRuntime.prevScene.pathFills.len != 2u64) { return 70i32 }
+
+  // -------------------------------------------------------------------------
+  // 7. PaintSink rendering + LTR vs RTL distinct pathId + memo retain + payload hash
+  // -------------------------------------------------------------------------
+  var paintSinkLtrRuntime = uiRuntimeNew(640u32, 360u32, 1.0f32, ThemeMode.Light)
+  var ltrPaint = Bytes()
+  uiStepFast(
+    paintSinkLtrRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    ltrPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    setRtl(false)
+    fluentSystemIcon("ic.reply.ltr", fluentIconArrowReply20Regular(), 20.0f32)
+  }
+  if (ltrPaint.len == 0u64) { return 71i32 }
+  var ltrDefineCount = 0u32
+  var ltrDrawCount = 0u32
+  var ltrPathId = 0u32
+  var offset = 0u64
+  while (offset < ltrPaint.len) decreases (ltrPaint.len - offset) {
+    val decoded = decodePaintOp(ltrPaint, offset) ?: break
+    if (isDefinePathOp(decoded.operation)) {
+      if (definePathSvgLenOf(decoded.operation) == 0u64) { return 72i32 }
+      ltrDefineCount = ltrDefineCount +% 1u32
+    }
+    if (isDrawPathOp(decoded.operation)) {
+      if (drawPathIsStrokeOf(decoded.operation) != 0u32) { return 73i32 } // filled path (isStroke == 0)
+      ltrPathId = drawPathIdOf(decoded.operation)
+      ltrDrawCount = ltrDrawCount +% 1u32
+    }
+    if (decoded.nextOffset <= offset) { break }
+    offset = decoded.nextOffset
+  }
+  if (ltrDefineCount == 0u32 || ltrDrawCount == 0u32 || ltrPathId == 0u32) { return 74i32 }
+
+  // Second identical PaintSink frame should retain without full rebuild
+  val paintSinkLtrFrame2 = uiStepFast(
+    paintSinkLtrRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    ltrPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    setRtl(false)
+    fluentSystemIcon("ic.reply.ltr", fluentIconArrowReply20Regular(), 20.0f32)
+  }
+  if (paintSinkLtrFrame2.memoHits == 0u32 || paintSinkLtrFrame2.fullRebuilds != 0u32) {
+    return 76i32
+  }
+
+  var paintSinkRtlRuntime = uiRuntimeNew(640u32, 360u32, 1.0f32, ThemeMode.Light)
+  var rtlPaint = Bytes()
+  uiStepFast(
+    paintSinkRtlRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    rtlPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    setRtl(true)
+    fluentSystemIcon("ic.reply.rtl", fluentIconArrowReply20Regular(), 20.0f32)
+  }
+  val rtlPathId = firstDrawPathId(rtlPaint)
+  if (rtlPathId == 0u32 || rtlPathId == ltrPathId) { return 75i32 }
+
+  // Two custom icons with the same name but different geometry payloads must not collide on pathId
+  val customIconFirst = FluentSystemIcon(
+    "CustomSameName20Regular",
+    20u32,
+    FluentSystemIconStyle.Regular,
+    false,
+    addIcon.encoded.share()
+  )
+  val customIconSecond = FluentSystemIcon(
+    "CustomSameName20Regular",
+    20u32,
+    FluentSystemIconStyle.Regular,
+    false,
+    replyIcon.encoded.share()
+  )
+  var customFirstRuntime = uiRuntimeNew(120u32, 120u32, 1.0f32, ThemeMode.Light)
+  var customFirstPaint = Bytes()
+  uiStepFast(
+    customFirstRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    customFirstPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIcon("ic.custom", customIconFirst, 20.0f32)
+  }
+  var customSecondRuntime = uiRuntimeNew(120u32, 120u32, 1.0f32, ThemeMode.Light)
+  var customSecondPaint = Bytes()
+  uiStepFast(
+    customSecondRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    customSecondPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIcon("ic.custom", customIconSecond, 20.0f32)
+  }
+  val firstPathId = firstDrawPathId(customFirstPaint)
+  val secondPathId = firstDrawPathId(customSecondPaint)
+  if (firstPathId == 0u32 || secondPathId == 0u32 || firstPathId == secondPathId) { return 77i32 }
+
+  // -------------------------------------------------------------------------
+  // 8. `colorRgba8: U32? = null` theme default vs explicit transparent (`0u32` / `Some(0u32)`)
+  // -------------------------------------------------------------------------
+  var defaultColorRuntime = uiRuntimeNew(160u32, 80u32, 1.0f32, ThemeMode.Light)
+  var defaultColorPaint = Bytes()
+  uiStepFast(
+    defaultColorRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    defaultColorPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIcon("ic.default.null", addIcon, 20.0f32, null)
+  }
+  if (countDrawPathOps(defaultColorPaint) == 0u32) { return 80i32 }
+  if (firstDrawPathColor(defaultColorPaint) != Some(fluentSystemIconDefaultColor(ThemeMode.Light))) {
+    return 81i32
+  }
+
+  // Transparent `0u32` / `Some(0u32)` / zero-alpha emits 0 path fills & 0 DrawPath ops,
+  // while preserving layout, Fast == Naive parity, and memo hits across frames.
+  var transparentGpuFast = uiRuntimeNew(200u32, 100u32, 1.0f32, ThemeMode.Light)
+  var transparentGpuNaive = uiRuntimeNew(200u32, 100u32, 1.0f32, ThemeMode.Light)
+  uiStepFast(
+    transparentGpuFast,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    row(Style(id = "ic.transparent.row", gap = 6.0f32)) {
+      fluentSystemIcon("ic.zero.bare", addIcon, 20.0f32, 0u32)
+      fluentSystemIcon("ic.zero.some", addIcon, 20.0f32, Some(0u32))
+      val slot = allocRect(16.0f32, 16.0f32)
+      fluentSystemIconDrawAt(addIcon, slot, 0x1234_5600u32)
+    }
+  }
+  uiStepNaive(
+    transparentGpuNaive,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    row(Style(id = "ic.transparent.row", gap = 6.0f32)) {
+      fluentSystemIcon("ic.zero.bare", addIcon, 20.0f32, 0u32)
+      fluentSystemIcon("ic.zero.some", addIcon, 20.0f32, Some(0u32))
+      val slot = allocRect(16.0f32, 16.0f32)
+      fluentSystemIconDrawAt(addIcon, slot, 0x1234_5600u32)
+    }
+  }
+  if (transparentGpuFast.prevScene.pathFills.len != 0u64) { return 82i32 }
+  if (transparentGpuFast.prevScene.pathVertices.len != 0u64) { return 83i32 }
+  if (!scenesPrimitivesEq(transparentGpuFast.prevScene, transparentGpuNaive.prevScene)) {
+    return 84i32
+  }
+  if (!arenasLayoutEq(transparentGpuFast.prevArena, transparentGpuNaive.prevArena)) {
+    return 85i32
+  }
+
+  // Second unchanged frame on GpuScene hits memo for both transparent icon widgets
+  val transparentGpuFrame2 = uiStepFast(
+    transparentGpuFast,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    row(Style(id = "ic.transparent.row", gap = 6.0f32)) {
+      fluentSystemIcon("ic.zero.bare", addIcon, 20.0f32, 0u32)
+      fluentSystemIcon("ic.zero.some", addIcon, 20.0f32, Some(0u32))
+      val slot = allocRect(16.0f32, 16.0f32)
+      fluentSystemIconDrawAt(addIcon, slot, 0x1234_5600u32)
+    }
+  }
+  uiStepNaive(
+    transparentGpuNaive,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    row(Style(id = "ic.transparent.row", gap = 6.0f32)) {
+      fluentSystemIcon("ic.zero.bare", addIcon, 20.0f32, 0u32)
+      fluentSystemIcon("ic.zero.some", addIcon, 20.0f32, Some(0u32))
+      val slot = allocRect(16.0f32, 16.0f32)
+      fluentSystemIconDrawAt(addIcon, slot, 0x1234_5600u32)
+    }
+  }
+  if (transparentGpuFrame2.memoHits != 2u32 || transparentGpuFrame2.fullRebuilds != 0u32) {
+    return 86i32
+  }
+  if (transparentGpuFast.prevScene.pathFills.len != 0u64) { return 87i32 }
+  if (!scenesPrimitivesEq(transparentGpuFast.prevScene, transparentGpuNaive.prevScene)) {
+    return 88i32
+  }
+  if (!arenasLayoutEq(transparentGpuFast.prevArena, transparentGpuNaive.prevArena)) {
+    return 89i32
+  }
+
+  // Switching from transparent `0u32` to `null` (theme foreground) invalidates memo and paints
+  val transparentToVisibleFrame = uiStepFast(
+    transparentGpuFast,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    row(Style(id = "ic.transparent.row", gap = 6.0f32)) {
+      fluentSystemIcon("ic.zero.bare", addIcon, 20.0f32, null)
+      fluentSystemIcon("ic.zero.some", addIcon, 20.0f32, Some(0u32))
+      val slot = allocRect(16.0f32, 16.0f32)
+      fluentSystemIconDrawAt(addIcon, slot, 0x1234_5600u32)
+    }
+  }
+  uiStepNaive(
+    transparentGpuNaive,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    naiveScene,
+    naivePaint,
+    naiveCommands,
+    naiveA11y
+  ) {
+    row(Style(id = "ic.transparent.row", gap = 6.0f32)) {
+      fluentSystemIcon("ic.zero.bare", addIcon, 20.0f32, null)
+      fluentSystemIcon("ic.zero.some", addIcon, 20.0f32, Some(0u32))
+      val slot = allocRect(16.0f32, 16.0f32)
+      fluentSystemIconDrawAt(addIcon, slot, 0x1234_5600u32)
+    }
+  }
+  if (transparentToVisibleFrame.memoHits != 1u32 || transparentToVisibleFrame.fullRebuilds != 1u32) {
+    return 90i32
+  }
+  if (transparentGpuFast.prevScene.pathFills.len == 0u64) { return 91i32 }
+  if (!scenesPrimitivesEq(transparentGpuFast.prevScene, transparentGpuNaive.prevScene)) {
+    return 92i32
+  }
+  if (!arenasLayoutEq(transparentGpuFast.prevArena, transparentGpuNaive.prevArena)) {
+    return 93i32
+  }
+
+  // PaintSink transparent check: 0 DrawPath ops and memo hit on frame 2
+  var transparentPaintRuntime = uiRuntimeNew(160u32, 80u32, 1.0f32, ThemeMode.Light)
+  var transparentPaintBytes = Bytes()
+  uiStepFast(
+    transparentPaintRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    transparentPaintBytes,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIcon("ic.paint.zero", addIcon, 20.0f32, 0u32)
+    val slot = allocRect(16.0f32, 16.0f32)
+    fluentSystemIconDrawAt(addIcon, slot, Some(0u32))
+  }
+  if (countDrawPathOps(transparentPaintBytes) != 0u32) { return 94i32 }
+  val transparentPaintFrame2 = uiStepFast(
+    transparentPaintRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    transparentPaintBytes,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIcon("ic.paint.zero", addIcon, 20.0f32, 0u32)
+    val slot = allocRect(16.0f32, 16.0f32)
+    fluentSystemIconDrawAt(addIcon, slot, Some(0u32))
+  }
+  if (transparentPaintFrame2.memoHits != 1u32 || transparentPaintFrame2.fullRebuilds != 0u32) {
+    return 95i32
+  }
+  if (countDrawPathOps(transparentPaintBytes) != 0u32) { return 96i32 }
+
+  1i32
+}

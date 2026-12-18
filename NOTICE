@@ -1,0 +1,45 @@
+cuju-icons-fluent
+Copyright (c) 2026 cuju-icons-fluent contributors
+
+cuju-icons-fluent's own code is licensed under the MIT License (LICENSE). The
+material listed in THIRD-PARTY-NOTICES.md keeps its own license.
+
+This product includes material ported or adapted from Fuju
+(https://github.com/eimsound/Fuju), licensed under the Apache License,
+Version 2.0 (LICENSES/Apache-2.0.txt). The cuju-icons-fluent contributors
+translated and modified this material into Clever, and it remains under the
+Apache License 2.0:
+
+  - codec/src/lib.clvr: the 5-bit printable ASCII path codec constants,
+    varuint/zigzag helpers, raw decoder (`fluentIconDecodeRawBytes`,
+    `fluentIconReadVarUint`, `fluentIconUnZigZag`, `fluentIconVerbPointCount`,
+    `fluentIconVerbCoordCount`), raw encoder (`fluentIconEncodeRawLayers`,
+    `fluentIconPushVarUint`, `fluentIconZigZag`), and string literal escaping
+    (`fluentIconEscapeLiteral`), ported from Fuju's
+    `src/Fuju/Graphics/VectorPath.Encoded.cs` and `tools/icons/fluent-icons.cs`;
+
+  - tools/icon_gen/src/svg_parser.clvr: monochrome SVG reading, whole-viewBox
+    clip-path checking, bounding-box non-overlapping layer merging, and alpha
+    quantization (`svgIconParse`, `readShape`, `readRect`, `clipCoversViewBox`,
+    `clipReferenceId`, `boundsOf`, `boundsOverlap`, `boundsUnion`, `alphaByte`),
+    ported and adapted from Fuju's `tools/icons/fluent-icons.cs`;
+
+  - tools/icon_gen/src/naming.clvr: asset classification, official export
+    naming, ordinal word splitting, locale qualifier parsing, and RTL mirror
+    selection (`fluentAssetClassify`, `fluentIconNameParse`, `fluentPascalCase`,
+    `fluentCamelCase`, `joinWords`, `ordinalEnd`, `localeQualifier`,
+    `fluentIconMirroredWhenRtl`), ported and adapted from Fuju's
+    `tools/icons/fluent-icons.cs`;
+
+  - tools/icon_gen/src/fetcher.clvr: ordinal content-manifest SHA-256 hashing
+    and archive/cache verification flow (`contentManifestSha256`,
+    `assetsContentSha256`, `cacheIsVerified`, `fetchFluentIcons`), ported and
+    adapted from Fuju's `tools/icons/fluent-icons.cs`.
+
+Each of those files carries an `SPDX-License-Identifier: MIT AND Apache-2.0`
+header with a source and modification notice naming the ported portions.
+
+Fuju's NOTICE file reads:
+
+  Fuju
+  Copyright 2026 Tryanks

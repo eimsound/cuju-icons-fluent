@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//
+// SOURCE NOTICE: this file contains Clever ports of Fuju's 5-bit printable ASCII path
+// codec (`src/Fuju/Graphics/VectorPath.Encoded.cs`: `FromEncoded`, `Read`, `UnZigZag`,
+// `PointsOf`; `tools/icons/fluent-icons.cs`: `Encoder.Encode`, `Put`, `ZigZag`,
+// `Precision`, `Literal`), namely the wire constants (`ASCII_BASE`..`VERB_MAX`,
+// `PRECISION`), `fluentIconZigZag`, `fluentIconUnZigZag`, `fluentIconVerbPointCount`,
+// `fluentIconVerbCoordCount`, `fluentIconPushVarUint`, `fluentIconReadVarUint`,
+// `fluentIconEncodeRawLayers`, `fluentIconDecodeRawBytes`, and `fluentIconEscapeLiteral`.
+// Fuju (https://github.com/eimsound/Fuju; Fuju's NOTICE reads "Fuju / Copyright 2026 Tryanks")
+// is licensed under the Apache License, Version 2.0 (`LICENSES/Apache-2.0.txt`). The ported
+// portions were translated from C# to Clever and modified by the cuju-icons-fluent contributors
+// and remain under Apache-2.0. Other code in this file is offered under the MIT License
+// (with the golden payload in the unit test derived from Microsoft Fluent UI System Icons
+// 1.1.347, MIT License). See `NOTICE` and `THIRD-PARTY-NOTICES.md`.
+
+package cuju.icons.fluent.codec
+
+import std.*
+
+// =============================================================================
+// Shared Fluent Icon Codec Protocol (`codec/src/lib.clvr`)
+// Zero-dependency protocol types, wire constants, and pure 5-bit printable ASCII
+// (`?`..`~`, ASCII 63..126) encoder/decoder primitives shared one-way by both
+// `cuju.icons.fluent` (runtime) and `cuju.icons.fluent.gen` (generator).
+//
+// Stream layout:
+//   1. `uint` precision  - coordinate units per viewBox unit (non-zero)
+//   2. `uint` layerCount - number of filled layers (non-zero)
+//   3. per layer: `uint` alpha (0..255), `uint` verbCount
+//   4. one byte per verb, across all layers in order:
+//      `?` Move (0), `@` Line (1), `A` Quad (2), `B` Cubic (3), `C` Close (4)
+//   5. per point (Move/Line 1, Quad 2, Cubic 3, Close 0): zigzag `uint` dx, dy
+//      relative to the previous point, starting at (0, 0) and carried across layers
+// =============================================================================
+
+@derive(Eq, Show)
+enum FluentSystemIconStyle: U8 {
+  Regular = 0,
+  Filled = 1,
+  Light = 2,
+}
+
+/// Printable ASCII offset for 6-bit varuint/verb bytes (`?` = 63 .. `~` = 126).
+const ASCII_BASE: U8 = 63u8
+
+/// Highest printable ASCII byte produced by the codec (`~` = 126).
+const ASCII_MAX: U8 = 126u8
+
+/// Continuation bit (bit 5) inside a 6-bit varuint group.
+const CONT_BIT: U32 = 32u32
+
+/// Lower 5-bit payload mask for a varuint group.
+const GROUP_MASK: U32 = 31u32
+
+/// Payload bit width per varuint group.
+const GROUP_BITS: U32 = 5u32
+
+/// Maximum number of 5-bit groups in an encoded `U32` (7 * 5 = 35 >= 32 bits).
+const MAX_GROUPS: U32 = 7u32
+
+/// Default coordinate quantization precision (units per viewBox unit).
+const PRECISION: U32 = 1024u32
+
+/// Wire verb opcodes (encoded as `ASCII_BASE + code`).
+const VERB_MOVE: U8 = 0u8
+const VERB_LINE: U8 = 1u8
+const VERB_QUAD: U8 = 2u8
+const VERB_CUBIC: U8 = 3u8
+const VERB_CLOSE: U8 = 4u8
+const VERB_MAX: U8 = 4u8
+
+/// Framework-independent filled layer using wire verb codes (`VERB_MOVE`..`VERB_CLOSE`)
+/// and viewBox `F32` coordinates for raw frame encoding.
+data RawIconLayer(
+  val alpha: U8,
+  val verbCodes: Buf<U8>,
+  val coordinates: Buf<F32>
+)
+
+/// Slice metadata for one filled layer in a decoded icon stream.
+data DecodedIconLayer(
+  val alpha: U8,
+  val verbStart: U64,
+  val verbCount: U64,
+  val coordinateStart: U64,
+  val coordinateCount: U64
+)
+
+/// Framework-independent decoded icon geometry using wire verb codes (`VERB_MOVE`..`VERB_CLOSE`).
+data DecodedIconRaw(
+  val verbCodes: Buf<U8>,
+  val coordinates: Buf<F32>,
+  val layers: Buf<DecodedIconLayer>,
+  val ok: Bool
+)
+
+/// Interleaves signed values into unsigned ones: 0, -1, 1, -2, ... -> 0, 1, 2, 3, ...
+@noabort
+fun fluentIconZigZag(value: I64): U64 = ((value << 1u32) ^ (value >> 63u32)).truncU64()
+
+/// Decodes an unsigned zigzag-coded integer (`2n` -> `n`, `2n + 1` -> `-(n + 1)`).
+@noabort
+fun fluentIconUnZigZag(value: U32): I64 {
+  val half = (value >> 1u32).toI64()
+  if ((value & 1u32) == 0u32) {
+    half
+  } else {
+    0i64 -% half -% 1i64
+  }
+}
+
+/// Number of `(x, y)` point pairs consumed by wire verb `code`.
+@noabort
+fun fluentIconVerbPointCount(code: U8): U64 =
+  if (code == VERB_MOVE || code == VERB_LINE) {
+    1u64
+  } else if (code == VERB_QUAD) {
+    2u64
+  } else if (code == VERB_CUBIC) {
+    3u64
+  } else {
+    0u64
+  }
+
+/// Number of scalar `F32` coordinates consumed by wire verb `code`.
+@noabort
+fun fluentIconVerbCoordCount(code: U8): U64 = fluentIconVerbPointCount(code) << 1u64
+
+/// Appends `value` as little-endian 5-bit groups mapped to printable ASCII (`ASCII_BASE`..`ASCII_MAX`).
+fun fluentIconPushVarUint(output: &mut Buf<U8>, value: U32) {
+  var remaining = value
+  for (_ in 0u32 until MAX_GROUPS) {
+    val low = (remaining & GROUP_MASK).truncU8()
+    remaining = remaining >> GROUP_BITS
+    if (remaining == 0u32) {
+      output.push(ASCII_BASE +% low)
+      break
+    }
+    output.push(ASCII_BASE +% CONT_BIT.truncU8() +% low)
+  }
+}
+
+/// Reads one little-endian 5-bit varuint from `rawBytes` at `offset`, advancing `offset`.
+fun fluentIconReadVarUint(rawBytes: &Bytes, offset: &mut U64): U32? {
+  var value = 0u32
+  for (step in 0u32 until MAX_GROUPS) {
+    if (offset >= rawBytes.len) { return null }
+    val raw = rawBytes[offset]
+    offset = offset +% 1u64
+    if (raw < ASCII_BASE || raw > ASCII_MAX) { return null }
+    val group = (raw -% ASCII_BASE).toU32()
+    val shift = step *% GROUP_BITS
+    value = value | ((group & GROUP_MASK) << shift)
+    if ((group & CONT_BIT) == 0u32) {
+      return Some(value)
+    }
+  }
+  null
+}
+
+@noabort
+private fun isFiniteF32(value: F32): Bool = value - value == 0.0f32
+
+// Quantized coordinates stay below 2^30, so every difference fits a zigzag-coded `U32`.
+private const MAX_QUANTIZED: F64 = 1073741823.0f64
+
+private fun quantizeCoordinate(coordinate: F32, precision: U32): I64? {
+  if (!isFiniteF32(coordinate)) { return null }
+  val scaled = (coordinate.toF64() * precision.toF64()).roundEven()
+  if (scaled > MAX_QUANTIZED || scaled < -MAX_QUANTIZED) { return null }
+  Some(scaled.truncI64())
+}
+
+/// Encodes framework-independent `RawIconLayer` values into the 5-bit printable ASCII
+/// wire format, or returns `null` when the decoder could not read the result back: no
+/// layers, zero precision, invalid verb codes, or coordinates that are missing, not
+/// finite, or out of range. Defaults to `PRECISION` when `precision == null`.
+fun fluentIconEncodeRawLayers(
+  layers: &Buf<RawIconLayer>,
+  precision: U32? = null
+): String? {
+  val effectivePrecision = precision ?: PRECISION
+  if (effectivePrecision == 0u32 || layers.len == 0u64 || layers.len > 0xffff_ffffu64) {
+    return null
+  }
+  var output = Bytes()
+  fluentIconPushVarUint(output, effectivePrecision)
+  fluentIconPushVarUint(output, layers.len.truncU32())
+  for (layerIndex in 0u64 until layers.len) {
+    val verbCount = layers[layerIndex].verbCodes.len
+    if (verbCount > 0xffff_ffffu64) { return null }
+    fluentIconPushVarUint(output, layers[layerIndex].alpha.toU32())
+    fluentIconPushVarUint(output, verbCount.truncU32())
+  }
+
+  for (layerIndex in 0u64 until layers.len) {
+    var coordinateCount = 0u64
+    for (verbIndex in 0u64 until layers[layerIndex].verbCodes.len) {
+      val code = layers[layerIndex].verbCodes[verbIndex]
+      if (code > VERB_MAX) { return null }
+      output.push(ASCII_BASE +% code)
+      coordinateCount = coordinateCount +% fluentIconVerbCoordCount(code)
+    }
+    if (coordinateCount != layers[layerIndex].coordinates.len) { return null }
+  }
+
+  var previousX = 0i64
+  var previousY = 0i64
+  for (layerIndex in 0u64 until layers.len) {
+    val coordinatesLength = layers[layerIndex].coordinates.len
+    val pointPairCount = coordinatesLength >> 1u64
+    for (pointIndex in 0u64 until pointPairCount) {
+      val xIndex = pointIndex << 1u64
+      val yIndex = xIndex +% 1u64
+      if (xIndex >= coordinatesLength || yIndex >= coordinatesLength) { return null }
+      val x = quantizeCoordinate(layers[layerIndex].coordinates[xIndex], effectivePrecision)
+        ?: return null
+      val y = quantizeCoordinate(layers[layerIndex].coordinates[yIndex], effectivePrecision)
+        ?: return null
+      fluentIconPushVarUint(output, fluentIconZigZag(x -% previousX).truncU32())
+      fluentIconPushVarUint(output, fluentIconZigZag(y -% previousY).truncU32())
+      previousX = x
+      previousY = y
+    }
+  }
+  String.fromUtf8(output)
+}
+
+/// Encodes a `DecodedIconRaw` back into the 5-bit printable ASCII wire format, or
+/// returns `null` when `!decoded.ok`, any layer slice is out of bounds, or encoding fails.
+/// Defaults to `PRECISION` when `precision == null`.
+fun fluentIconEncodeRaw(
+  decoded: &DecodedIconRaw,
+  precision: U32? = null
+): String? {
+  if (!decoded.ok) { return null }
+  var rawLayers = Buf<RawIconLayer>.withCapacity(decoded.layers.len)
+  for (layerIndex in 0u64 until decoded.layers.len) {
+    val layer = decoded.layers[layerIndex]
+    if (
+      layer.verbStart > decoded.verbCodes.len ||
+        layer.verbCount > decoded.verbCodes.len -% layer.verbStart ||
+        layer.coordinateStart > decoded.coordinates.len ||
+        layer.coordinateCount > decoded.coordinates.len -% layer.coordinateStart
+    ) {
+      return null
+    }
+    var verbCodes = Buf<U8>.withCapacity(layer.verbCount)
+    for (verbOffset in 0u64 until layer.verbCount) {
+      val verbIndex = layer.verbStart +% verbOffset
+      if (verbIndex >= decoded.verbCodes.len) { return null }
+      verbCodes.push(decoded.verbCodes[verbIndex])
+    }
+    var coordinates = Buf<F32>.withCapacity(layer.coordinateCount)
+    for (coordinateOffset in 0u64 until layer.coordinateCount) {
+      val coordinateIndex = layer.coordinateStart +% coordinateOffset
+      if (coordinateIndex >= decoded.coordinates.len) { return null }
+      coordinates.push(decoded.coordinates[coordinateIndex])
+    }
+    rawLayers.push(RawIconLayer(layer.alpha, verbCodes, coordinates))
+  }
+  fluentIconEncodeRawLayers(rawLayers, precision)
+}
+
+private fun emptyDecodedIconRaw(): DecodedIconRaw =
+  DecodedIconRaw(Buf<U8>(), Buf<F32>(), Buf<DecodedIconLayer>(), false)
+
+/// Decodes an encoded icon path byte stream into raw wire verb codes and viewBox `F32`
+/// coordinates. When `mirrorX` is true and `viewBoxSize` is positive, every X coordinate
+/// is reflected horizontally across `viewBoxSize` (`x' = viewBoxSize - x`).
+/// Malformed, truncated, or trailing input is rejected with `ok == false`.
+fun fluentIconDecodeRawBytes(
+  rawBytes: &Bytes,
+  viewBoxSize: F32,
+  mirrorX: Bool
+): DecodedIconRaw {
+  val effectiveViewBox = if (isFiniteF32(viewBoxSize) && viewBoxSize > 0.0f32) {
+    viewBoxSize
+  } else {
+    0.0f32
+  }
+  var offset = 0u64
+  val precision = fluentIconReadVarUint(rawBytes, offset) ?: return emptyDecodedIconRaw()
+  val decodedLayerCount = fluentIconReadVarUint(rawBytes, offset) ?: return emptyDecodedIconRaw()
+  val layerCount = decodedLayerCount.toU64()
+  if (precision == 0u32 || layerCount == 0u64 || layerCount > rawBytes.len) {
+    return emptyDecodedIconRaw()
+  }
+
+  var layerAlphas = Buf<U8>()
+  var layerVerbCounts = Buf<U64>()
+  var totalVerbs = 0u64
+  for (_ in 0u64 until layerCount) {
+    val alpha = fluentIconReadVarUint(rawBytes, offset) ?: return emptyDecodedIconRaw()
+    val decodedVerbCount = fluentIconReadVarUint(rawBytes, offset) ?: return emptyDecodedIconRaw()
+    val count = decodedVerbCount.toU64()
+    if (alpha > 255u32 || totalVerbs > rawBytes.len || count > rawBytes.len -% totalVerbs) {
+      return emptyDecodedIconRaw()
+    }
+    layerAlphas.push(alpha.truncU8())
+    layerVerbCounts.push(count)
+    totalVerbs = totalVerbs +% count
+  }
+
+  if (offset > rawBytes.len || totalVerbs > rawBytes.len -% offset) {
+    return emptyDecodedIconRaw()
+  }
+
+  var verbCodes = Buf<U8>()
+  var pointPairCount = 0u64
+  val maximumVerbByte = ASCII_BASE +% VERB_MAX
+  for (_ in 0u64 until totalVerbs) {
+    if (offset >= rawBytes.len) { return emptyDecodedIconRaw() }
+    val raw = rawBytes[offset]
+    offset = offset +% 1u64
+    if (raw < ASCII_BASE || raw > maximumVerbByte) { return emptyDecodedIconRaw() }
+    val code = raw -% ASCII_BASE
+    verbCodes.push(code)
+    pointPairCount = pointPairCount +% fluentIconVerbPointCount(code)
+  }
+
+  var coordinates = Buf<F32>()
+  val unit = 1.0f32 / precision.toF32()
+  var currentX = 0i64
+  var currentY = 0i64
+  for (_ in 0u64 until pointPairCount) {
+    val encodedDx = fluentIconReadVarUint(rawBytes, offset) ?: return emptyDecodedIconRaw()
+    val encodedDy = fluentIconReadVarUint(rawBytes, offset) ?: return emptyDecodedIconRaw()
+    currentX = currentX +% fluentIconUnZigZag(encodedDx)
+    currentY = currentY +% fluentIconUnZigZag(encodedDy)
+    val rawX = currentX.toF32() * unit
+    val rawY = currentY.toF32() * unit
+    val finalX = if (mirrorX && effectiveViewBox > 0.0f32) { effectiveViewBox - rawX } else { rawX }
+    coordinates.push(finalX)
+    coordinates.push(rawY)
+  }
+
+  if (offset != rawBytes.len) {
+    return emptyDecodedIconRaw()
+  }
+
+  var layers = Buf<DecodedIconLayer>()
+  var verbCursor = 0u64
+  var coordinateCursor = 0u64
+  for (layerIndex in 0u64 until layerCount) {
+    val alpha = if (layerIndex < layerAlphas.len) { layerAlphas[layerIndex] } else { 255u8 }
+    val layerVerbCount = if (layerIndex < layerVerbCounts.len) {
+      layerVerbCounts[layerIndex]
+    } else {
+      0u64
+    }
+    var layerCoordinateCount = 0u64
+    for (k in 0u64 until layerVerbCount) {
+      val verbIndex = verbCursor +% k
+      if (verbIndex < verbCodes.len) {
+        layerCoordinateCount =
+          layerCoordinateCount +% fluentIconVerbCoordCount(verbCodes[verbIndex])
+      }
+    }
+    layers.push(
+      DecodedIconLayer(alpha, verbCursor, layerVerbCount, coordinateCursor, layerCoordinateCount)
+    )
+    verbCursor = verbCursor +% layerVerbCount
+    coordinateCursor = coordinateCursor +% layerCoordinateCount
+  }
+
+  DecodedIconRaw(verbCodes, coordinates, layers, true)
+}
+
+/// Decodes an encoded icon string into `DecodedIconRaw`.
+fun fluentIconDecodeRaw(
+  encoded: &String,
+  viewBoxSize: F32,
+  mirrorX: Bool = false
+): DecodedIconRaw = fluentIconDecodeRawBytes(encoded.utf8, viewBoxSize, mirrorX)
+
+/// Escapes encoded data for a Clever string literal (`\` -> `\\`), or returns `null` when it
+/// holds a byte that would end the literal (`"`), start a template (`$`) or is not printable
+/// ASCII. Encoded icons only use `?`..`~`, so `null` means corrupt data.
+fun fluentIconEscapeLiteral(encoded: &String): String? {
+  val bytes = encoded.utf8
+  var output = Bytes.withCapacity(bytes.len)
+  for (byte in bytes) {
+    if (byte < 32u8 || byte > 126u8 || byte == 34u8 || byte == 36u8) { return null }
+    if (byte == 92u8) { output.push(92u8) }
+    output.push(byte)
+  }
+  String.fromUtf8(output)
+}
+
+law fluentIconZigZagRoundTrip(value: U32):
+  fluentIconZigZag(fluentIconUnZigZag(value)) == value.toU64()
+  proof by lean:
+    intro value
+    unfold fluentIconZigZag fluentIconUnZigZag
+    simp only [beq_iff_eq, UInt64.eq_iff_toBitVec_eq]
+    have hshift : (1 : UInt32).toUInt64.toNat = 1 := rfl
+    have hshift63 : (63 : UInt32).toUInt64.toNat = 63 := rfl
+    rw [hshift, hshift63]
+    have hval : value.toUInt64.toBitVec = value.toBitVec.setWidth 64 := by
+      apply BitVec.eq_of_toNat_eq
+      simp
+    rw [hval]
+    have hlt : value.toNat < 2 ^ 32 := value.toBitVec.isLt
+    have hshr : value.toNat >>> 1 = value.toNat / 2 := Nat.shiftRight_eq_div_pow value.toNat 1
+    split
+    · rename_i heven
+      have hev0 : value.toNat % 2 = 0 := by
+        have h0 : (value &&& (1 : UInt32)).toNat = 0 := by rw [heven]; rfl
+        simpa [UInt32.toNat_and, Nat.and_one_is_mod] using h0
+      have hsr : ((value >>> (1 : UInt32)).toBitVec.setWidth 64).sshiftRight 63 = 0#64 := by
+        ext i hi
+        simp only [BitVec.getElem_sshiftRight, BitVec.getElem_zero]
+        split
+        · simp [BitVec.getLsbD_setWidth, UInt32.toBitVec_shiftRight]
+          omega
+        · simp [BitVec.msb_eq_getLsbD_last]
+      rw [hsr]
+      apply BitVec.eq_of_toNat_eq
+      simp [BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, Nat.shiftLeft_eq, hshr]
+      omega
+    · rename_i hodd
+      have hodd1 : value.toNat % 2 = 1 := by
+        have hne : (value &&& (1 : UInt32)).toNat ≠ 0 := by
+          intro h0
+          apply hodd
+          apply UInt32.eq_of_toBitVec_eq
+          apply BitVec.eq_of_toNat_eq
+          simpa using h0
+        have hand : (value &&& (1 : UInt32)).toNat = value.toNat % 2 := by
+          simp [UInt32.toNat_and, Nat.and_one_is_mod]
+        omega
+      have hnot : (0#64 - (value >>> (1 : UInt32)).toBitVec.setWidth 64) - 1#64 =
+          ~~~((value >>> (1 : UInt32)).toBitVec.setWidth 64) := by
+        apply BitVec.eq_of_toNat_eq
+        simp [BitVec.toNat_sub, BitVec.toNat_not, BitVec.toNat_setWidth, hshr]
+        omega
+      rw [hnot]
+      have hsr : (~~~((value >>> (1 : UInt32)).toBitVec.setWidth 64)).sshiftRight 63 = BitVec.allOnes 64 := by
+        ext i hi
+        simp only [BitVec.getElem_sshiftRight, BitVec.getElem_allOnes]
+        split
+        · simp [BitVec.getLsbD_setWidth]
+          omega
+        · simp [BitVec.msb_eq_getLsbD_last]
+      rw [hsr, BitVec.xor_allOnes]
+      apply BitVec.eq_of_toNat_eq
+      simp [BitVec.toNat_not, BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, Nat.shiftLeft_eq, hshr]
+      omega
+
+law fluentIconVerbCoordCountEven(code: U8):
+  (fluentIconVerbCoordCount(code) & 1u64) == 0u64
+  proof by bv
+
+test "codec raw encode and decode round trip" {
+  val goldenPayload =
+    "__@@~FG?B@BB@BC__C__R?tPiMhMuP?__]?uP?iMiM?uP?uPhMiMtP?~~\\?tP?hMhM?tP"
+  val decoded = fluentIconDecodeRaw(goldenPayload, 20.0f32)
+  check(decoded.ok)
+  val reencoded = fluentIconEncodeRaw(decoded)
+  check((reencoded ?: "") == goldenPayload)
+
+  // Invalid DecodedIconRaw and invalid wire verb codes must be rejected
+  val invalidDecoded = DecodedIconRaw(Buf<U8>(), Buf<F32>(), Buf<DecodedIconLayer>(), false)
+  val rejectedDecoded = fluentIconEncodeRaw(invalidDecoded)
+  check(when (rejectedDecoded) {
+    null -> true
+    is Some -> false
+  })
+
+  var badVerbCodes = Buf<U8>()
+  badVerbCodes.push(VERB_MAX +% 1u8)
+  var badLayers = Buf<RawIconLayer>()
+  badLayers.push(RawIconLayer(255u8, badVerbCodes, Buf<F32>()))
+  val rejectedLayers = fluentIconEncodeRawLayers(badLayers)
+  check(when (rejectedLayers) {
+    null -> true
+    is Some -> false
+  })
+}

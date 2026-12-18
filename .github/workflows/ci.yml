@@ -1,0 +1,90 @@
+# Linux verification for cuju-icons-fluent.
+# Checks out both cuju-icons-fluent and sibling ../cuju so package paths match local development,
+# installs the checksum-pinned Clever toolchain and tools/icon_gen registry dependencies, and runs
+# every gate of scripts/verify.sh.
+#
+# Adapted from Cuju (Copyright (c) 2026 Cuju contributors, MIT License; see
+# LICENSES/cuju.MIT.txt and THIRD-PARTY-NOTICES.md).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: cuju-icons-fluent
+
+env:
+  CUJU_ICONS_VERIFY_JOBS: "4"
+  CUJU_ICONS_CHECK_JOBS: "2"
+
+jobs:
+  linux:
+    name: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out sibling cuju
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/cuju
+          path: cuju
+          persist-credentials: false
+
+      - name: Check out cuju-icons-fluent
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: cuju-icons-fluent
+          persist-credentials: false
+
+      - name: Install Clever (version from clever-toolchain, checksum-pinned)
+        timeout-minutes: 10
+        run: |
+          bin_dir=$(scripts/install-clever.sh "$RUNNER_TEMP/clever")
+          case "$bin_dir" in /*) ;; *) echo "::error::install-clever.sh printed '$bin_dir'"; exit 1 ;; esac
+          test -x "$bin_dir/clever"
+          echo "$bin_dir" >>"$GITHUB_PATH"
+
+      - name: Fetch pinned tools/icon_gen Clever registry dependencies
+        timeout-minutes: 5
+        run: |
+          cache_dir="$RUNNER_TEMP/clever-cache"
+          scripts/fetch-icon-gen-deps.sh "$cache_dir/store"
+          echo "CLEVER_CACHE=$cache_dir" >>"$GITHUB_ENV"
+
+      - name: Prerequisites
+        id: prereqs
+        timeout-minutes: 5
+        run: scripts/verify.sh prereqs
+
+      # Run remaining gates even when an earlier one fails, so one run reports all of them.
+      - name: Clever fmt
+        if: ${{ !cancelled() && steps.prereqs.outcome == 'success' }}
+        timeout-minutes: 10
+        run: scripts/verify.sh fmt
+
+      - name: Clever check
+        if: ${{ !cancelled() && steps.prereqs.outcome == 'success' }}
+        timeout-minutes: 15
+        run: scripts/verify.sh check
+
+      - name: Codec tests and zero-trap checks
+        if: ${{ !cancelled() && steps.prereqs.outcome == 'success' }}
+        timeout-minutes: 10
+        run: scripts/verify.sh codec
+
+      - name: Offline library and generator smoke suites
+        if: ${{ !cancelled() && steps.prereqs.outcome == 'success' }}
+        timeout-minutes: 15
+        run: scripts/verify.sh tests

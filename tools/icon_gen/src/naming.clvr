@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//
+// SOURCE NOTICE: this file contains Clever ports and adaptations of asset classification,
+// official export naming, ordinal word splitting, locale qualifier parsing, and RTL mirror
+// selection (`fluentAssetClassify`, `fluentIconNameParse`, `fluentPascalCase`,
+// `fluentCamelCase`, `joinWords`, `ordinalEnd`, `localeQualifier`,
+// `fluentIconMirroredWhenRtl`) from Fuju's `tools/icons/fluent-icons.cs` (`IsTaken`,
+// `IconName`, and mirroring rule). Fuju (https://github.com/eimsound/Fuju; Fuju's NOTICE
+// reads "Fuju / Copyright 2026 Tryanks") is licensed under the Apache License, Version 2.0
+// (`LICENSES/Apache-2.0.txt`). The ported portions were translated from C# to Clever and
+// modified by the cuju-icons-fluent contributors and remain under Apache-2.0. Other code in
+// this file is offered under the MIT License. See `NOTICE` and `THIRD-PARTY-NOTICES.md`.
+
+package cuju.icons.fluent.gen
+
+import cuju.icons.fluent.codec.{FluentSystemIconStyle}
+import std.*
+
+// =============================================================================
+// Asset Filtering & Official Export Naming (`src/naming.clvr`)
+// Maps files of the Microsoft Fluent UI System Icons repository to the names the
+// official `@fluentui/react-icons` package exports them under.
+// =============================================================================
+
+/// An archive entry the generator consumes. `directory` is the optional locale (`ko`,
+/// `sr-latn`) or direction (`LTR`, `RTL`) directory between the group and `SVG/`.
+enum FluentAsset {
+  Metadata(val group: String),
+  Svg(val group: String, val directory: String?, val stem: String),
+}
+
+/// An icon file name split into its parts. `base` excludes the `ic_fluent_` prefix;
+/// `qualifier` is the locale/direction suffix (`""` when absent); `direction` is
+/// `"ltr"` / `"rtl"` for drawings made for one reading direction only.
+data FluentIconName(
+  val official: String,
+  val exportName: String,
+  val base: String,
+  val size: U32,
+  val style: FluentSystemIconStyle,
+  val qualifier: String,
+  val direction: String?
+)
+
+@noabort
+private fun isAsciiDigit(byte: U8): Bool = byte >= 48u8 && byte <= 57u8
+
+@noabort
+private fun isAsciiLower(byte: U8): Bool = byte >= 97u8 && byte <= 122u8
+
+private fun isLowerAlnum(text: &String): Bool {
+  val bytes = text.utf8
+  if (bytes.len == 0u64) { return false }
+  for (byte in bytes) {
+    if (!isAsciiDigit(byte) && !isAsciiLower(byte)) { return false }
+  }
+  true
+}
+
+private fun isDigits(text: &String): Bool {
+  val bytes = text.utf8
+  if (bytes.len == 0u64) { return false }
+  for (byte in bytes) {
+    if (!isAsciiDigit(byte)) { return false }
+  }
+  true
+}
+
+private fun startsWithLower(text: &String): Bool {
+  val bytes = text.utf8
+  bytes.len > 0u64 && isAsciiLower(bytes[0u64])
+}
+
+private fun styleFromToken(token: &String): FluentSystemIconStyle? {
+  if (token == "regular") {
+    Some(FluentSystemIconStyle.Regular)
+  } else if (token == "filled") {
+    Some(FluentSystemIconStyle.Filled)
+  } else if (token == "light") {
+    Some(FluentSystemIconStyle.Light)
+  } else {
+    null
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Archive entry filter
+// -----------------------------------------------------------------------------
+
+/// Strips `<archive root>/assets/` from a source archive entry path, or returns `null`
+/// for entries outside `assets/`.
+fun fluentAssetRelativePath(entryPath: &String): String? {
+  val slash = entryPath.find("/") ?: return null
+  val rest = entryPath.slice(slash +% 1u64, entryPath.len) ?: return null
+  if (!rest.startsWith("assets/")) { return null }
+  rest.slice(7u64, rest.len)
+}
+
+/// Classifies a path relative to `assets/`, or returns `null` when the generator ignores
+/// it: dotfiles, `_` files, color icons, unsafe path segments, and files with a `_ltr` /
+/// `_rtl` suffix after the style (no official package ships those).
+fun fluentAssetClassify(relative: &String): FluentAsset? {
+  val parts = relative.split("/")
+  val count = parts.size()
+  for (i in 0u64 until count) {
+    val part = parts.at(i)
+    if (part.len == 0u64 || part == "." || part == "..") { return null }
+  }
+  if (count < 2u64 || count > 4u64) { return null }
+  val group = parts.at(0u64)
+  val file = parts.at(count - 1u64)
+  if (file.startsWith(".") || file.startsWith("_")) { return null }
+  if (count == 2u64) {
+    return if (file == "metadata.json") { Some(FluentAsset.Metadata(group)) } else { null }
+  }
+  if (parts.at(count - 2u64) != "SVG" || !file.startsWith("ic_fluent_")) { return null }
+  if (
+    !file.endsWith("_regular.svg") && !file.endsWith("_filled.svg") && !file.endsWith("_light.svg")
+  ) {
+    return null
+  }
+  val stem = file.slice(0u64, file.len - 4u64) ?: return null
+  val directory: String? = if (count == 4u64) { Some(parts.at(1u64)) } else { null }
+  Some(FluentAsset.Svg(group, directory, stem))
+}
+
+/// The official icon id of an SVG asset: `ic_fluent_add_20_regular`, or with its locale or
+/// direction directory `ko/ic_fluent_text_bold_16_regular`.
+fun fluentAssetOfficialName(directory: &String?, stem: &String): String {
+  val prefix = directory.share() ?: return stem.share()
+  "$prefix/$stem"
+}
+
+// -----------------------------------------------------------------------------
+// Word splitting & PascalCase export names
+// -----------------------------------------------------------------------------
+
+// End of the ordinal (`1st`, `22nd`, `4th`) starting at `at` and ending at `end`, else `at`.
+// Like lodash, `11th`, `12th` and `13th` are not ordinals.
+private fun ordinalEnd(bytes: &Bytes, at: U64, end: U64): U64 {
+  if (end > bytes.len || end < at || end - at < 3u64) { return at }
+  val suffixAt = end - 2u64
+  for (i in at until suffixAt) {
+    if (!isAsciiDigit(bytes[i])) { return at }
+  }
+  val last = bytes[suffixAt - 1u64]
+  val firstSuffixByte = bytes[suffixAt]
+  val secondSuffixByte = bytes[suffixAt + 1u64]
+  val matches = if (last == 49u8) {
+    firstSuffixByte == 115u8 && secondSuffixByte == 116u8 // 1st
+  } else if (last == 50u8) {
+    firstSuffixByte == 110u8 && secondSuffixByte == 100u8 // 2nd
+  } else if (last == 51u8) {
+    firstSuffixByte == 114u8 && secondSuffixByte == 100u8 // 3rd
+  } else {
+    firstSuffixByte == 116u8 && secondSuffixByte == 104u8 // 0th, 4th..9th
+  }
+  if (matches) { end } else { at }
+}
+
+private fun appendWord(
+  output: &mut Buf<U8>,
+  bytes: &Bytes,
+  from: U64,
+  to: U64,
+  capitalize: Bool
+) {
+  for (i in from until to) {
+    val byte = bytes[i]
+    output.push(
+      if (capitalize && i == from && isAsciiLower(byte)) { byte -% 32u8 } else { byte }
+    )
+  }
+}
+
+// Joins the words of a lower-case `snake_case` text. Runs of letters and runs of digits are
+// words of their own, except that ordinals stay whole.
+private fun joinWords(text: &String, capitalizeFirst: Bool): String {
+  val bytes = text.utf8
+  var output = Bytes()
+  var at = 0u64
+  while (at < bytes.len) decreases (bytes.len - at) {
+    val start = at
+    val byte = bytes[at]
+    var end = at + 1u64
+    if (isAsciiDigit(byte)) {
+      var segmentEnd = at
+      while (segmentEnd < bytes.len && bytes[segmentEnd] != 95u8)
+        decreases (bytes.len - segmentEnd) {
+          segmentEnd = segmentEnd + 1u64
+        }
+      val ordinal = ordinalEnd(bytes, at, segmentEnd)
+      if (ordinal > at) {
+        end = ordinal
+      } else {
+        while (end < bytes.len && isAsciiDigit(bytes[end])) decreases (bytes.len - end) {
+          end = end + 1u64
+        }
+      }
+    } else if (isAsciiLower(byte)) {
+      while (end < bytes.len && isAsciiLower(bytes[end])) decreases (bytes.len - end) {
+        end = end + 1u64
+      }
+    }
+    if (isAsciiDigit(byte) || isAsciiLower(byte)) {
+      appendWord(output, bytes, start, end, capitalizeFirst || output.len > 0u64)
+    }
+    if (end <= at) { break }
+    at = end
+  }
+  String(output)
+}
+
+/// `add_20_regular` -> `Add20Regular`, as lodash's `upperFirst(camelCase(text))`.
+fun fluentPascalCase(text: &String): String = joinWords(text, true)
+
+/// `zh_hans` -> `zhHans`, as lodash's `camelCase(text)`.
+fun fluentCamelCase(text: &String): String = joinWords(text, false)
+
+// -----------------------------------------------------------------------------
+// Official name parsing
+// -----------------------------------------------------------------------------
+
+private fun joinRange(parts: &StringList, from: U64, to: U64): String {
+  var builder = stringBuilder()
+  for (i in from until to) {
+    if (i > from) { builder.add("_") }
+    builder.add(parts.at(i))
+  }
+  builder.build()
+}
+
+private fun allLowerAlnum(parts: &StringList, from: U64, to: U64): Bool {
+  for (i in from until to) {
+    if (!isLowerAlnum(parts.at(i))) { return false }
+  }
+  true
+}
+
+// `ko` -> `ko`, `sr-latn` -> `sr_latn`; null when `directory` is not a locale tag.
+private fun localeQualifier(directory: &String): String? {
+  val normalized = directory.replace("-", "_")
+  val parts = normalized.split("_")
+  val languageTag = parts.at(0u64)
+  val language = languageTag.utf8
+  if (language.len < 2u64 || language.len > 3u64) { return null }
+  for (byte in language) {
+    if (!isAsciiLower(byte)) { return null }
+  }
+  if (!allLowerAlnum(parts, 1u64, parts.size())) { return null }
+  Some(normalized)
+}
+
+/// Parses `[<directory>/]ic_fluent_<base>_<size>_<style>[_<qualifier>]`, or returns `null` when
+/// the name does not follow the official scheme. A qualifier in the file name takes
+/// precedence over one derived from the directory.
+fun fluentIconNameParse(official: &String): FluentIconName? {
+  val path = official.split("/")
+  if (path.size() > 2u64) { return null }
+  val stem = path.at(path.size() - 1u64)
+  if (!stem.startsWith("ic_fluent_")) { return null }
+  val name = stem.slice(10u64, stem.len) ?: return null
+
+  var directoryQualifier = ""
+  var direction: String? = null
+  if (path.size() == 2u64) {
+    val directory = path.at(0u64)
+    val lower = directory.toLowerAscii()
+    if (lower == "ltr" || lower == "rtl") {
+      direction = Some(lower.share())
+      directoryQualifier = lower
+    } else {
+      directoryQualifier = localeQualifier(directory) ?: return null
+    }
+  }
+
+  // The last `_<digits>_<style>` pair wins, so digits and style words inside `base` are kept.
+  val parts = name.split("_")
+  val count = parts.size()
+  if (!allLowerAlnum(parts, 0u64, count)) { return null }
+  for (back in 1u64 until count) {
+    val styleAt = count - back
+    val style = styleFromToken(parts.at(styleAt))
+    if (style != null && styleAt >= 2u64 && isDigits(parts.at(styleAt - 1u64))) {
+      val fileQualifier = joinRange(parts, styleAt + 1u64, count)
+      if (fileQualifier.len > 0u64 && !startsWithLower(fileQualifier)) { return null }
+      val size = parseU64(parts.at(styleAt - 1u64), 10u32).ok() ?: return null
+      if (size == 0u64 || size > 0xffff_ffffu64) { return null }
+
+      val qualifier = if (fileQualifier.len > 0u64) { fileQualifier } else { directoryQualifier }
+      if (direction == null) {
+        if (qualifier == "ltr" || qualifier.endsWith("_ltr")) {
+          direction = Some("ltr")
+        } else if (qualifier == "rtl" || qualifier.endsWith("_rtl")) {
+          direction = Some("rtl")
+        }
+      }
+      val pascal = fluentPascalCase(joinRange(parts, 0u64, styleAt + 1u64))
+      val suffix = fluentCamelCase(qualifier)
+      val exportName = if (qualifier.len > 0u64) { "${pascal}_$suffix" } else { pascal }
+      return Some(
+        FluentIconName(
+          official.share(),
+          exportName,
+          joinRange(parts, 0u64, styleAt - 1u64),
+          size.truncU32(),
+          style,
+          qualifier,
+          direction
+        )
+      )
+    }
+  }
+  null
+}
+
+// -----------------------------------------------------------------------------
+// Right-to-left mirroring
+// -----------------------------------------------------------------------------
+
+/// Reads `directionType` from a group's `metadata.json`; `null` when absent or malformed.
+fun fluentMetadataDirectionType(metadataJson: &String): String? {
+  val root = parseJson(metadataJson).ok() ?: return null
+  val field = root.get("directionType") ?: return null
+  field.asStr()
+}
+
+/// Whether an icon is mirrored in right-to-left layout: its group asks for it and the
+/// drawing is not already specific to one reading direction.
+fun fluentIconMirroredWhenRtl(name: &FluentIconName, metadataDirectionType: &String?): Bool {
+  if (name.direction.share() != null) { return false }
+  val directionType = metadataDirectionType.share() ?: return false
+  directionType == "mirror"
+}

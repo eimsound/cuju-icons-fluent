@@ -1,0 +1,16 @@
+[package]
+name = "cuju.icons.fluent.gen"
+
+[deps]
+cuju = { path = "../../../cuju" }
+"cuju.icons.fluent.codec" = { path = "../../codec", caps = [] }
+web = { hash = "sha256:adea95b2c3de6f9c01c66d74f5210407e8c5881b856d9e5fbf10e73172d0e584", caps = ["Clock", "Net", "Rng"] }  # web@0.2.0 https://pkg.cleverlang.org/tarballs/web/web-0.2.0.tar.gz
+gzip = { hash = "sha256:5d4e400360857df1d0e41e4d6b98c0dfc7de0e4744b027eb44348c215e3ff375", caps = [] }  # gzip@0.2.0 https://pkg.cleverlang.org/tarballs/gzip/gzip-0.2.0.tar.gz
+tar = { hash = "sha256:a497554fb823c6785a977eeb3bb95c614735329bfbc5e060fb84e443c30d196e", caps = [] }  # tar@0.2.0 https://pkg.cleverlang.org/tarballs/tar/tar-0.2.0.tar.gz
+crypto = { hash = "sha256:638a3a063fdc7f58702f1d75dfefb0c91a29ed7957553558733f9e8418c22b18", caps = [] }  # crypto@0.2.0 https://pkg.cleverlang.org/tarballs/crypto/crypto-0.2.0.tar.gz
+
+# On Linux, build with `clever build --release --platform linux-x86_64` (static, into
+# `build/linux-x86_64/`): the toolchain does not link libm, which `cuju` needs, otherwise.
+[[bin]]
+name = "icon_gen"
+entry = "src/main.clvr"

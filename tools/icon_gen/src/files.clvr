@@ -1,0 +1,208 @@
+package cuju.icons.fluent.gen
+
+import crypto.hash.{sha256}
+import std.*
+
+// =============================================================================
+// File Helpers (`src/files.clvr`)
+// Whole-file and directory tree operations on an `Fs` view. Paths are relative to the view,
+// and no operation follows a symbolic link out of it.
+// =============================================================================
+
+@derive(Eq)
+enum DirEntryKind { File, Directory, Other }
+
+data DirEntry(val name: String, val kind: DirEntryKind)
+
+/// Whether `path` is relative and stays below its root: no leading `/`, and no empty, `.` or
+/// `..` segment.
+fun isSafeRelativePath(path: &String): Bool {
+  val parts = path.split("/")
+  for (i in 0u64 until parts.size()) {
+    val part = parts.at(i)
+    if (part.len == 0u64 || part == "." || part == "..") { return false }
+  }
+  parts.size() > 0u64
+}
+
+/// Lowercase hexadecimal SHA-256 digest.
+fun sha256Hex(bytes: &Bytes): String {
+  var digest: Array<U8, 32> = [0u8; 32]
+  sha256(digest, bytes)
+  hexEncode(digest)
+}
+
+// -----------------------------------------------------------------------------
+// Files
+// -----------------------------------------------------------------------------
+
+fun readFile(filesystem: &mut Fs, path: &String): Result<Bytes, String> {
+  val size = filesystem.fileSize(path.utf8)
+  if (!(size is FileSize.Found)) { return Err("cannot read $path") }
+  val handle = filesystem.open(path.utf8, 0u64)
+  if (handle == 0u64) { return Err("cannot open $path") }
+  var bytes = Bytes.zeros(size.bytes)
+  var at = 0u64
+  while (at < bytes.len) decreases (bytes.len - at) {
+    val count = filesystem.read(handle, bytes.sub(at, bytes.len - at))
+    if (count == 0u64 || count > bytes.len - at) { break }
+    at = at + count
+  }
+  filesystem.close(handle)
+  if (at != bytes.len) { return Err("cannot read all of $path") }
+  Ok(bytes)
+}
+
+/// Reads a UTF-8 text file.
+fun readTextFile(filesystem: &mut Fs, path: &String): Result<String, String> {
+  val bytes = readFile(filesystem, path)?
+  val text = String.fromUtf8(bytes) ?: return Err("$path is not UTF-8 text")
+  Ok(text)
+}
+
+/// Creates or replaces the file `path`. Returns its size.
+fun writeFile(filesystem: &mut Fs, path: &String, bytes: &Bytes): Result<U64, String> {
+  val handle = filesystem.open(path.utf8, 1u64)
+  if (handle == 0u64) { return Err("cannot create $path") }
+  var at = 0u64
+  while (at < bytes.len) decreases (bytes.len - at) {
+    val count = filesystem.write(handle, bytes.sub(at, bytes.len - at))
+    if (count == 0u64 || count > bytes.len - at) { break }
+    at = at + count
+  }
+  val closed = filesystem.close(handle)
+  if (at != bytes.len || closed != 0u64) { return Err("cannot write all of $path") }
+  Ok(at)
+}
+
+// -----------------------------------------------------------------------------
+// Directories
+// -----------------------------------------------------------------------------
+
+/// Creates the directory `path` and its parents. Returns how many were missing.
+fun makeDirs(filesystem: &mut Fs, path: &String): Result<U64, String> {
+  val parts = path.split("/")
+  var current = ""
+  var created = 0u64
+  for (i in 0u64 until parts.size()) {
+    current = if (i == 0u64) { parts.at(i) } else { "$current/${parts.at(i)}" }
+    if (filesystem.isDir(current.utf8) != 1u64) {
+      if (filesystem.mkdir(current.utf8) != 0u64) {
+        return Err("cannot create directory $current")
+      }
+      created = created + 1u64
+    }
+  }
+  Ok(created)
+}
+
+// Opens the directory `path` for scanning, one component at a time.
+private fun openScan(filesystem: &mut Fs, path: &String): U64 {
+  val parts = path.split("/")
+  var handle = 0u64
+  for (i in 0u64 until parts.size()) {
+    val name = parts.at(i)
+    val next = filesystem.scanOpen(handle, name.utf8)
+    if (handle != 0u64) { filesystem.scanClose(handle) }
+    if (next >= fsFail - 1u64) { return fsFail }
+    handle = next
+  }
+  handle
+}
+
+// Bytes of a `scanRead` record before the name; the name length is at offset 1.
+private const SCAN_HEADER: U64 = 43u64
+
+/// The entries of the directory `path` in ordinal name order.
+partial fun readDir(filesystem: &mut Fs, path: &String): Result<Buf<DirEntry>, String> {
+  val handle = openScan(filesystem, path)
+  if (handle == fsFail) { return Err("cannot open directory $path") }
+  var entries = Buf<DirEntry>()
+  var records = Bytes.zeros(65536u64)
+  var failed = false
+  while (!failed) {
+    val count = filesystem.scanRead(handle, records)
+    if (count == 0u64) { break }
+    if (count > records.len) { failed = true }
+    var at = 0u64
+    while (!failed && at < count) {
+      val nameAt = at + SCAN_HEADER
+      val nameEnd = nameAt + records.loadLe16(at + 1u64).toU64()
+      val name = String.fromUtf8(records.sub(nameAt, nameEnd - nameAt).toBuf())
+      if (name == null) {
+        failed = true
+      } else {
+        val kind = if (records[at] == 1u8) {
+          DirEntryKind.File
+        } else if (records[at] == 2u8) {
+          DirEntryKind.Directory
+        } else {
+          DirEntryKind.Other
+        }
+        entries.push(DirEntry(name, kind))
+      }
+      at = nameEnd
+    }
+  }
+  filesystem.scanClose(handle)
+  if (failed) { return Err("cannot list directory $path") }
+  entries.sortBy { left, right -> left.name < right.name }
+  Ok(entries)
+}
+
+/// Every file below `root`, as paths relative to it in ordinal order. Anything that is
+/// neither a file nor a directory is an error.
+partial fun listFiles(filesystem: &mut Fs, root: &String): Result<Buf<String>, String> {
+  var files = Buf<String>()
+  var pending = Buf<String>()
+  pending.push("")
+  while (pending.len > 0u64) {
+    val prefix = pending.pop() ?: ""
+    val directory = if (prefix.len == 0u64) { root.share() } else { "$root/$prefix" }
+    val entries = readDir(filesystem, directory)?
+    for (i in 0u64 until entries.len) {
+      val name = entries[i].name.share()
+      val relative = if (prefix.len == 0u64) { name } else { "$prefix/$name" }
+      when (entries[i].kind) {
+        DirEntryKind.File -> files.push(relative)
+        DirEntryKind.Directory -> pending.push(relative)
+        DirEntryKind.Other -> return Err("$root/$relative is not a regular file")
+      }
+    }
+  }
+  files.sort()
+  Ok(files)
+}
+
+/// Removes the directory `path` with everything in it. Symbolic links are removed, never
+/// followed. Returns how many entries were removed; a missing directory is not an error.
+partial fun removeTree(filesystem: &mut Fs, path: &String): Result<U64, String> {
+  if (filesystem.isDir(path.utf8) != 1u64) { return Ok(0u64) }
+  var removed = 0u64
+  var directories = Buf<String>()
+  directories.push(path.share())
+  var next = 0u64
+  while (next < directories.len) {
+    val directory = directories[next].share()
+    val entries = readDir(filesystem, directory)?
+    for (i in 0u64 until entries.len) {
+      val child = "$directory/${entries[i].name}"
+      if (entries[i].kind == DirEntryKind.Directory) {
+        directories.push(child)
+      } else {
+        if (filesystem.remove(child.utf8) != 0u64) { return Err("cannot remove $child") }
+        removed = removed + 1u64
+      }
+    }
+    next = next + 1u64
+  }
+  // Parents come before their children in `directories`.
+  while (directories.len > 0u64) {
+    val directory = directories.pop() ?: ""
+    if (filesystem.remove(directory.utf8) != 0u64) {
+      return Err("cannot remove directory $directory")
+    }
+    removed = removed + 1u64
+  }
+  Ok(removed)
+}

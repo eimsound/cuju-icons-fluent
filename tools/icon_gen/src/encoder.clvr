@@ -1,0 +1,60 @@
+package cuju.icons.fluent.gen
+
+import cuju.{PathVerb}
+import cuju.icons.fluent.codec.{
+  RawIconLayer,
+  VERB_CLOSE,
+  VERB_CUBIC,
+  VERB_LINE,
+  VERB_MOVE,
+  VERB_QUAD,
+  fluentIconEncodeRawLayers
+}
+public import cuju.icons.fluent.codec.{
+  PRECISION,
+  fluentIconEncodeRaw,
+  fluentIconEscapeLiteral,
+  fluentIconPushVarUint,
+  fluentIconZigZag
+}
+import std.*
+
+// =============================================================================
+// Printable ASCII Path Encoder Adapter (`src/encoder.clvr`)
+// Thin adapter mapping `SvgIconLayer` (`cuju.PathVerb`) onto the shared
+// zero-dependency wire frame encoder in `cuju.icons.fluent.codec`.
+// =============================================================================
+
+@noabort
+private fun verbCode(verb: PathVerb): U8 = when (verb) {
+  PathVerb.Move -> VERB_MOVE
+  PathVerb.Line -> VERB_LINE
+  PathVerb.Quad -> VERB_QUAD
+  PathVerb.Cubic -> VERB_CUBIC
+  PathVerb.Close -> VERB_CLOSE
+}
+
+/// Encodes `layers`, or returns `null` when the decoder could not read the result back: no
+/// layers, zero precision, or coordinates that are missing, not finite, or out of range.
+/// Defaults to `PRECISION` when `precision == null`.
+fun fluentIconEncodeLayers(
+  layers: &Buf<SvgIconLayer>,
+  precision: U32? = null
+): String? {
+  var rawLayers = Buf<RawIconLayer>.withCapacity(layers.len)
+  for (layerIndex in 0u64 until layers.len) {
+    val verbCount = layers[layerIndex].verbs.len
+    var verbCodes = Buf<U8>.withCapacity(verbCount)
+    for (verbIndex in 0u64 until verbCount) {
+      verbCodes.push(verbCode(layers[layerIndex].verbs[verbIndex]))
+    }
+    rawLayers.push(
+      RawIconLayer(
+        layers[layerIndex].alpha,
+        verbCodes,
+        layers[layerIndex].coordinates.share()
+      )
+    )
+  }
+  fluentIconEncodeRawLayers(rawLayers, precision)
+}

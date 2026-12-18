@@ -1,0 +1,282 @@
+package cuju.icons.fluent.gen
+
+import std.*
+
+// =============================================================================
+// Curated Icon Selection (`src/curated.clvr`)
+// The icons compiled into `cuju.icons.fluent` by default, plus the selection modes for
+// custom builds. Lists are functions because Clever has no constants of heap type.
+// =============================================================================
+
+private fun addWords(output: &mut Buf<String>, words: &String) {
+  val list = words.split(" ")
+  for (i in 0u64 until list.size()) { output.push(list.at(i)) }
+}
+
+/// Full export names used by the component gallery and the core controls. Each one also
+/// brings in its Regular / Filled counterpart.
+fun curatedGalleryAndCoreIcons(): Buf<String> {
+  var names = Buf<String>()
+  addWords(names, "Accessibility20Regular Add12Regular Add16Regular Add20Regular")
+  addWords(names, "Alert20Regular AlertOn20Regular AppFolder20Regular ArrowClockwise16Regular")
+  addWords(names, "ArrowClockwiseDashes20Regular ArrowLeft16Regular ArrowLeft20Regular")
+  addWords(names, "ArrowMove20Regular ArrowRepeatAll20Regular ArrowSort20Regular")
+  addWords(names, "ArrowSortDownLines16Regular ArrowSortUpLines16Regular ArrowSync20Regular")
+  addWords(names, "Blur20Regular Button20Regular Calendar16Regular Calendar24Regular")
+  addWords(names, "Camera24Regular CaretDown12Filled CaretLeft12Filled CaretRight12Filled")
+  addWords(names, "CaretUp12Filled ChatBubblesQuestion20Regular ChatSparkle20Regular")
+  addWords(names, "CheckboxChecked20Regular Checkmark12Regular CheckmarkCircle12Filled")
+  addWords(names, "CheckmarkCircle16Filled CheckmarkCircle20Filled ChevronCircleDown20Regular")
+  addWords(names, "ChevronDown12Regular ChevronLeft12Regular ChevronRight12Regular")
+  addWords(names, "ChevronUp12Regular Circle12Filled ClipboardPaste16Regular Clock16Regular")
+  addWords(names, "Cloud24Regular Code16Regular Code20Regular Color20Regular Comment20Regular")
+  addWords(names, "ControlButton20Regular Copy16Regular CursorClick20Regular")
+  addWords(names, "CursorHover20Regular Cut16Regular DarkTheme20Regular Delete16Regular")
+  addWords(names, "Delete20Regular DesktopMac20Regular DiamondDismiss12Filled")
+  addWords(names, "DiamondDismiss20Filled Dismiss12Regular Dismiss16Regular")
+  addWords(names, "DismissCircle16Filled Document16Regular Document20Regular")
+  addWords(names, "DocumentData20Regular DocumentPageBottomCenter20Regular Edit24Regular")
+  addWords(names, "Emoji20Regular ErrorCircle16Filled Eye12Regular Folder16Regular")
+  addWords(names, "FolderOpen20Regular Grid20Filled Grid20Regular Heart20Filled Heart20Regular")
+  addWords(names, "Heart24Regular Home20Regular Home24Regular Icons20Regular Image20Regular")
+  addWords(names, "ImageOff20Regular Info16Filled Info20Filled Info20Regular Keyboard20Regular")
+  addWords(names, "LayoutColumnTwo20Regular LineHorizontal120Regular Mail12Regular")
+  addWords(names, "Mail16Regular Mail20Regular Mail24Regular Mail28Regular Mail32Filled")
+  addWords(names, "Mail32Light Mail32Regular Mail48Regular Maximize16Regular")
+  addWords(names, "MoreHorizontal16Regular MusicNote224Regular Navigation16Regular")
+  addWords(names, "Options20Regular PanelLeft20Regular PanelTopExpand20Regular Person24Regular")
+  addWords(names, "PositionBackward20Regular PuzzlePiece20Regular RadioButton20Regular")
+  addWords(names, "Rename16Regular ResizeLarge20Regular Save20Regular Search16Regular")
+  addWords(names, "Search24Regular SelectAllOn20Regular Send20Regular Settings16Regular")
+  addWords(names, "Settings20Regular Settings24Regular Shapes20Regular Share24Regular")
+  addWords(names, "SlideLayout20Regular SlideTransition20Regular Sparkle20Regular")
+  addWords(names, "SplitVertical20Regular SquareMultiple16Regular Star16Filled Star16Regular")
+  addWords(names, "Star20Filled Star20Regular Star24Regular Subtract12Regular")
+  addWords(names, "Subtract16Regular TabDesktop20Regular Table20Regular")
+  addWords(names, "TextBulletList20Regular TextBulletListSquare20Regular")
+  addWords(names, "TextBulletListTree20Regular TextDescription20Regular")
+  addWords(names, "TextDirectionHorizontalRight20Regular TextEffects20Regular")
+  addWords(names, "TextFont20Regular TextWrap16Regular TextWrap20Regular")
+  addWords(names, "TextboxAlignMiddle20Regular ToggleRight20Regular Warning12Filled")
+  addWords(names, "Warning20Filled WeatherSunny20Regular Window20Regular")
+  addWords(names, "WindowMultiple20Regular ZoomFit20Regular")
+  names
+}
+
+/// Stems of control icons included at 16px in both Regular and Filled.
+fun curatedControlStems16(): Buf<String> {
+  var names = Buf<String>()
+  addWords(names, "Add Alert ArrowLeft ArrowRight ArrowUp ArrowDown Checkmark CheckmarkCircle")
+  addWords(names, "ChevronDown ChevronLeft ChevronRight ChevronUp Copy Delete Dismiss Document")
+  addWords(names, "Edit ErrorCircle Eye EyeOff Folder Home Info Maximize MoreHorizontal")
+  addWords(names, "Navigation Search Settings SquareMultiple Star Subtract Warning")
+  names
+}
+
+/// Stems of general purpose icons included at 20px in both Regular and Filled.
+fun curatedStems20(): Buf<String> {
+  var names = Buf<String>()
+  // Navigation & Arrows
+  addWords(names, "ArrowLeft ArrowRight ArrowUp ArrowDown ArrowUndo ArrowRedo ArrowSync")
+  addWords(names, "ArrowClockwise ArrowCounterclockwise ArrowDownload ArrowUpload ArrowExport")
+  addWords(names, "ArrowImport ArrowForward ArrowReply ArrowSort ArrowMove ArrowExpand")
+  addWords(names, "ArrowMinimize ArrowRepeatAll ChevronLeft ChevronRight ChevronUp ChevronDown")
+  addWords(names, "ChevronDoubleLeft ChevronDoubleRight Navigation Home Open Link")
+  // Actions & Editing
+  addWords(names, "Add AddCircle Subtract SubtractCircle Dismiss DismissCircle Checkmark")
+  addWords(names, "CheckmarkCircle Edit Delete Copy Cut ClipboardPaste Save Print Share Send")
+  addWords(names, "Rename Filter Search ZoomIn ZoomOut ZoomFit Pin PinOff Attach Bookmark")
+  addWords(names, "MoreHorizontal MoreVertical Wrench Options Settings Archive LockClosed")
+  addWords(names, "LockOpen Key Shield ShieldCheckmark")
+  // Status, Feedback & Alerts
+  addWords(names, "Info Warning ErrorCircle QuestionCircle DiamondDismiss Alert AlertOn")
+  addWords(names, "AlertOff Star Heart ThumbLike ThumbDislike Flag Sparkle Lightbulb Tag")
+  // Files, Folders & Developer
+  addWords(names, "Document DocumentAdd DocumentCopy DocumentData DocumentText Folder")
+  addWords(names, "FolderAdd FolderOpen AppFolder Cloud CloudArrowUp CloudArrowDown Database")
+  addWords(names, "Code Braces Bug")
+  // Text & Formatting
+  addWords(names, "TextBold TextItalic TextUnderline TextStrikethrough TextAlignLeft")
+  addWords(names, "TextAlignCenter TextAlignRight TextAlignJustify TextBulletList")
+  addWords(names, "TextBulletListSquare TextBulletListTree TextNumberListLtr TextFont")
+  addWords(names, "TextDescription TextDirectionHorizontalLeft TextDirectionHorizontalRight")
+  addWords(names, "TextEffects TextWrap TextboxAlignMiddle Translate")
+  // Media & Visual
+  addWords(names, "Play Pause Stop Previous Next Speaker2 SpeakerMute Mic MicOff Camera Video")
+  addWords(names, "Image ImageOff MusicNote2 Color Shapes Icons Emoji Eye EyeOff Blur")
+  addWords(names, "DarkTheme WeatherSunny WeatherMoon")
+  // Layout, Windows & Desktop
+  addWords(names, "Window WindowMultiple WindowDevTools TabDesktop PanelLeft PanelRight")
+  addWords(names, "PanelBottom PanelTopExpand SplitVertical SplitHorizontal LayoutColumnTwo")
+  addWords(names, "Grid Table ResizeLarge ResizeSmall Maximize SquareMultiple")
+  addWords(names, "FullScreenMaximize FullScreenMinimize Desktop DesktopMac Laptop Phone")
+  addWords(names, "PositionBackward SlideLayout SlideTransition LineHorizontal1")
+  // People, Communication & Time
+  addWords(names, "Person People Mail MailRead Chat ChatSparkle ChatBubblesQuestion Comment")
+  addWords(names, "Call Calendar CalendarLtr Clock History Timer Globe Location")
+  // Controls & Accessibility
+  addWords(names, "Accessibility Keyboard CursorClick CursorHover Button ControlButton")
+  addWords(names, "CheckboxChecked CheckboxUnchecked RadioButton ToggleLeft ToggleRight")
+  addWords(names, "SelectAllOn PuzzlePiece Apps Circle")
+  names
+}
+
+/// Full export names of additional 24px icons.
+fun curatedExtras24(): Buf<String> {
+  var names = Buf<String>()
+  addWords(names, "AddCircle24Regular AddCircle24Filled Calendar24Regular Calendar24Filled")
+  addWords(names, "Flag24Regular Flag24Filled Home24Filled Mail24Filled Person24Filled")
+  addWords(names, "Search24Filled Settings24Filled Star24Filled Heart24Filled")
+  names
+}
+
+// -----------------------------------------------------------------------------
+// Curated set
+// -----------------------------------------------------------------------------
+
+// `...Regular` <-> `...Filled`; null for other styles and localized names.
+private fun counterpartStyleName(name: &String): String? {
+  if (name.endsWith("Regular")) {
+    val stem = name.slice(0u64, name.len - 7u64) ?: return null
+    return Some("${stem}Filled")
+  }
+  if (name.endsWith("Filled")) {
+    val stem = name.slice(0u64, name.len - 6u64) ?: return null
+    return Some("${stem}Regular")
+  }
+  null
+}
+
+private fun addIfAvailable(output: &mut Set<String>, available: &Set<String>, name: String) {
+  if (available.contains(name)) { output.add(name) }
+}
+
+private fun addStemStyles(
+  output: &mut Set<String>,
+  available: &Set<String>,
+  stems: &Buf<String>,
+  size: U32
+) {
+  for (stem in stems) {
+    addIfAvailable(output, available, "$stem${size}Regular")
+    addIfAvailable(output, available, "$stem${size}Filled")
+  }
+}
+
+private fun curatedNames(available: &Set<String>): Set<String> {
+  var output = Set<String>()
+  val core = curatedGalleryAndCoreIcons()
+  for (name in core) {
+    if (available.contains(name)) {
+      output.add(name.share())
+      val counterpart = counterpartStyleName(name)
+      if (counterpart != null) { addIfAvailable(output, available, counterpart) }
+    }
+  }
+  addStemStyles(output, available, curatedControlStems16(), 16u32)
+  addStemStyles(output, available, curatedStems20(), 20u32)
+  val extras = curatedExtras24()
+  for (name in extras) { addIfAvailable(output, available, name.share()) }
+  output
+}
+
+/// Gallery and core icons that `available` lacks. Not empty means the source set no longer
+/// has an icon the controls rely on.
+fun curatedMissingIcons(available: &Set<String>): Buf<String> {
+  var missing = Buf<String>()
+  val core = curatedGalleryAndCoreIcons()
+  for (name in core) {
+    if (!available.contains(name)) { missing.push(name.share()) }
+  }
+  missing
+}
+
+// -----------------------------------------------------------------------------
+// Name filter
+// -----------------------------------------------------------------------------
+
+private fun containsByte(bytes: &Bytes, target: U8): Bool =
+  bytes.findByte(target, 0u64) < bytes.len
+
+// Matches the whole of `text` against `pattern`, where `*` is any run and `?` any one byte.
+private fun globMatches(pattern: &Bytes, text: &Bytes): Bool {
+  // reachable[j]: the pattern read so far matches the first j bytes of `text`.
+  var reachable = Buf<Bool>()
+  reachable.resize(text.len + 1u64, false)
+  reachable[0u64] = true
+  for (patternByte in pattern) {
+    if (patternByte == 42u8) {
+      for (j in 1u64 until reachable.len) {
+        if (reachable[j - 1u64]) { reachable[j] = true }
+      }
+    } else {
+      for (back in 0u64 until text.len) {
+        val j = text.len - back
+        reachable[j] = reachable[j - 1u64] && (patternByte == 63u8 || patternByte == text[j - 1u64])
+      }
+      reachable[0u64] = false
+    }
+  }
+  reachable[text.len]
+}
+
+private fun alternativeMatches(alternative: &String, lowerName: &String): Bool {
+  val anchoredStart = alternative.startsWith("^")
+  val anchoredEnd = alternative.endsWith("\$")
+  val from = if (anchoredStart) { 1u64 } else { 0u64 }
+  val to = if (anchoredEnd) { alternative.len - 1u64 } else { alternative.len }
+  val body = alternative.slice(from, to) ?: return false
+  val isGlob = containsByte(body.utf8, 42u8) || containsByte(body.utf8, 63u8)
+  val whole = isGlob && !anchoredStart && !anchoredEnd
+  var pattern = Bytes()
+  if (!anchoredStart && !whole) { pattern.push(42u8) }
+  pattern.append(body.utf8)
+  if (!anchoredEnd && !whole) { pattern.push(42u8) }
+  globMatches(pattern, lowerName.utf8)
+}
+
+/// Case-insensitive icon name filter. `|` separates alternatives; each one is
+///   - a substring (`arrow`),
+///   - a glob over the whole name when it has `*` or `?` (`Add*Filled`), or
+///   - anchored with `^` and / or `$` (`^arrow`, `light$`, `^mail??light$`).
+/// An empty filter matches every name.
+fun iconNameMatches(name: &String, filter: &String): Bool {
+  if (filter.len == 0u64) { return true }
+  val lowerName = name.toLowerAscii()
+  val alternatives = filter.toLowerAscii().split("|")
+  for (i in 0u64 until alternatives.size()) {
+    val alternative = alternatives.at(i)
+    if (alternative.len > 0u64 && alternativeMatches(alternative, lowerName)) { return true }
+  }
+  false
+}
+
+// -----------------------------------------------------------------------------
+// Selection
+// -----------------------------------------------------------------------------
+
+/// Which icons to generate: the curated set by default, every icon with `includeAll`, or
+/// every icon matching `filter` (see `iconNameMatches`). `limit` caps the sorted result.
+data IconSelection(
+  val includeAll: Bool = false,
+  val filter: String? = null,
+  val limit: U64? = null
+)
+
+/// Returns the selected names out of `available` in ordinal order without duplicates.
+fun selectIconNames(available: &Set<String>, selection: &IconSelection): Buf<String> {
+  val filter = selection.filter.share()
+  val pool = if (selection.includeAll || filter != null) {
+    available.share()
+  } else {
+    curatedNames(available)
+  }
+  val pattern = selection.filter.share() ?: ""
+  val limit = selection.limit ?: pool.len
+  var output = Buf<String>()
+  for (name in pool) {
+    if (output.len >= limit) { break }
+    if (iconNameMatches(name, pattern)) { output.push(name.share()) }
+  }
+  output
+}

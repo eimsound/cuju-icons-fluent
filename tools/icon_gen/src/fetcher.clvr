@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//
+// SOURCE NOTICE: this file contains Clever ports and adaptations of ordinal content-manifest
+// SHA-256 hashing and the archive/cache verification flow (`contentManifestSha256`,
+// `assetsContentSha256`, `cacheIsVerified`, `fetchFluentIcons`) from Fuju's
+// `tools/icons/fluent-icons.cs` (`ContentHash`, `Fetch`, and pinned 1.1.347 source
+// coordinates). Fuju (https://github.com/eimsound/Fuju; Fuju's NOTICE reads "Fuju / Copyright
+// 2026 Tryanks") is licensed under the Apache License, Version 2.0 (`LICENSES/Apache-2.0.txt`).
+// The ported portions were translated from C# to Clever and modified by the cuju-icons-fluent
+// contributors and remain under Apache-2.0. Other code in this file (including JSON manifest
+// parsing, PEM/DER CA parsing, gzip/tar extraction, and HTTPS client integration) is offered
+// under the MIT License. See `NOTICE` and `THIRD-PARTY-NOTICES.md`.
+
+package cuju.icons.fluent.gen
+
+import gzip.{gunzip, gzipErrorCode, gzipIsError, gzipSize, gzipWorkspaceSize}
+import std.*
+import tar.{
+  EF_PATH_IN_SCRATCH,
+  EN_DATA_OFF,
+  EN_FLAGS,
+  EN_PATH_LEN,
+  EN_PATH_OFF,
+  EN_SIZE,
+  EN_TYPEFLAG,
+  clever_tar_error_code,
+  clever_tar_is_error,
+  clever_tar_next,
+  clever_tar_reader_init
+}
+import web.{get, webClient}
+
+// =============================================================================
+// Source Archive Fetcher (`src/fetcher.clvr`)
+// Fetches (over HTTPS or from a local `--archive` tarball) the pinned Microsoft
+// Fluent UI System Icons archive, extracts entries by stable path shape
+// (`assets/**/metadata.json` and `assets/**/SVG/*.svg`), and verifies the
+// extracted tree against the manifest SHA-256. Semantic icon filtering is
+// deferred to `loadIcons` in `main.clvr`. Cache layout:
+//   <cache>/source.tar.gz    the archive as downloaded (when fetched over HTTPS)
+//   <cache>/assets/          extracted `metadata.json` and `SVG/*.svg` files
+//   <cache>/verified.txt     the content hash `assets/` was verified against
+// =============================================================================
+
+/// Default release version of the pinned Microsoft Fluent UI System Icons source.
+fun fluentIconsVersion(): String = "1.1.347"
+
+/// Default Git commit hash of the pinned Microsoft Fluent UI System Icons source.
+fun fluentIconsCommit(): String = "6c2c9075cf8952ef48369b2475233b6e9761efed"
+
+/// The archive of commit 6c2c9075cf8952ef48369b2475233b6e9761efed, release 1.1.347.
+fun fluentIconsUrl(): String =
+  "https://codeload.github.com/microsoft/fluentui-system-icons/tar.gz/6c2c9075cf8952ef48369b2475233b6e9761efed"
+
+/// SHA-256 of the archive when it was pinned. GitHub may compress the same commit differently
+/// later, so only `contentSha256` decides whether the files are accepted.
+fun fluentIconsArchiveSha256(): String =
+  "0a725d0b136a1194622a30f3eccbc048e4f685a576d40212251c43df07c94273"
+
+/// Default `contentManifestSha256` of the extracted files.
+fun fluentIconsContentSha256(): String =
+  "bea147eb7c40e26ea40ced5f97caa0a1d0145965b84e3763638389f7399eb402"
+
+/// Source archive coordinates, metadata, and SHA-256 verification pins.
+@derive(Eq, Show)
+data SourceManifest(
+  val url: String,
+  val archiveSha256: String,
+  val contentSha256: String,
+  val version: String,
+  val commit: String
+)
+
+/// Built-in manifest pinning Microsoft Fluent UI System Icons 1.1.347.
+fun defaultSourceManifest(): SourceManifest =
+  SourceManifest(
+    fluentIconsUrl(),
+    fluentIconsArchiveSha256(),
+    fluentIconsContentSha256(),
+    fluentIconsVersion(),
+    fluentIconsCommit()
+  )
+
+// Limits on what is accepted before the content is verified; `@limits` in `main.clvr` leaves
+// room for the archive and the tar stream at once.
+private const MAX_ARCHIVE_BYTES: U64 = 134217728u64 // 128 MiB
+private const MAX_TAR_BYTES: U64 = 1073741824u64 // 1 GiB
+
+// Sectigo Public Server Authentication CA DV E36 (DER, valid until 2036-03-21), which issues
+// the certificate of codeload.github.com. `web` checks a server against its issuing CA and
+// only has the CAs of Cloudflare-hosted sites built in.
+// https://crt.sectigo.com/SectigoPublicServerAuthenticationCADVE36.crt, SHA-256
+// 873f0ba80e3ac222656dfd04158cc15c2927d42d5d05f01dee4a47eb43a916df.
+private fun githubIssuerCertificate(): Bytes =
+  x"3082035f308202e6a003020102021036e059ed888dd57aedd570b6727f9bda300a06082a8648ce3d040303305f310b300906035504061302474231183016060355040a130f5365637469676f204c696d69746564313630340603550403132d5365637469676f205075626c6963205365727665722041757468656e7469636174696f6e20526f6f7420453436301e170d3231303332323030303030305a170d3336303332313233353935395a3060310b300906035504061302474231183016060355040a130f5365637469676f204c696d69746564313730350603550403132e5365637469676f205075626c6963205365727665722041757468656e7469636174696f6e204341204456204533363059301306072a8648ce3d020106082a8648ce3d0301070342000468a1a76c05270589631c39a7ff2521c5edd32f1298bb2cdcf555e849a08457917bdc585f6bf4a2fd132c9b04c55b747db3b27a269619166bb8768def93f56097a38201813082017d301f0603551d23041830168014d122da4c59f14b5f2638aa9dd6eeeb0dc3fba961301d0603551d0e041604141799a804c16fe42d70a80a103d03d3e91ab82663300e0603551d0f0101ff04040302018630120603551d130101ff040830060101ff020100301d0603551d250416301406082b0601050507030106082b06010505070302301b0603551d200414301230060604551d20003008060667810c01020130540603551d1f044d304b3049a047a0458643687474703a2f2f63726c2e7365637469676f2e636f6d2f5365637469676f5075626c696353657276657241757468656e7469636174696f6e526f6f744534362e63726c30818406082b0601050507010104783076304f06082b060105050730028643687474703a2f2f6372742e7365637469676f2e636f6d2f5365637469676f5075626c696353657276657241757468656e7469636174696f6e526f6f744534362e703763302306082b060105050730018617687474703a2f2f6f6373702e7365637469676f2e636f6d300a06082a8648ce3d040303036700306402305b0a9c140387ae25faff9a5185a30c224a40cc475141a67300180c88c9f696d1608b4c088c79c6ed2851beac21f4d7a902303dd75cb0313829d78bbb58497691e074bbec1c02b7bf28322c6ba3314f7104908369c9114fddd51c4134829a6036a755"
+
+// -----------------------------------------------------------------------------
+// Manifest & CA Certificate Parsing
+// -----------------------------------------------------------------------------
+
+@noabort
+private fun isHexByte(byte: U8): Bool =
+  (byte >= 48u8 && byte <= 57u8) ||
+  (byte >= 97u8 && byte <= 102u8) ||
+  (byte >= 65u8 && byte <= 70u8)
+
+private fun isHexSha256(text: &String): Bool {
+  val bytes = text.utf8
+  if (bytes.len != 64u64) { return false }
+  for (byte in bytes) {
+    if (!isHexByte(byte)) { return false }
+  }
+  true
+}
+
+@noabort
+private fun hasControlByte(text: &String): Bool {
+  val bytes = text.utf8
+  for (byte in bytes) {
+    if (byte < 0x20u8 || byte == 0x7fu8) { return true }
+  }
+  false
+}
+
+/// Parses a JSON source manifest object containing a required `contentSha256` (64 hex chars)
+/// and optional `url`, `archiveSha256`, `version`, and `commit` fields.
+fun parseSourceManifest(text: &String): Result<SourceManifest, String> {
+  val root = parseJson(text).ok() ?: return Err("manifest is not valid JSON")
+  val contentField = root.get("contentSha256") ?:
+    return Err("manifest is missing required string field `contentSha256`")
+  val contentRaw = contentField.asStr() ?:
+    return Err("manifest `contentSha256` must be a string")
+  if (!isHexSha256(contentRaw)) {
+    return Err("manifest `contentSha256` must be a 64-character hex SHA-256")
+  }
+  val contentSha256 = contentRaw.toLowerAscii()
+  val matchesDefaultContent = contentSha256 == fluentIconsContentSha256()
+
+  var archiveSha256 = ""
+  val archiveField = root.get("archiveSha256")
+  if (archiveField != null) {
+    val archiveRaw = archiveField.asStr() ?:
+      return Err("manifest `archiveSha256` must be a string")
+    if (archiveRaw.len > 0u64) {
+      if (!isHexSha256(archiveRaw)) {
+        return Err("manifest `archiveSha256` must be a 64-character hex SHA-256")
+      }
+      archiveSha256 = archiveRaw.toLowerAscii()
+    }
+  }
+
+  var url = fluentIconsUrl()
+  val urlField = root.get("url")
+  if (urlField != null) {
+    val urlRaw = urlField.asStr() ?: return Err("manifest `url` must be a string")
+    if (urlRaw.len == 0u64) { return Err("manifest `url` must not be empty") }
+    if (hasControlByte(urlRaw)) {
+      return Err("manifest `url` must not contain control characters")
+    }
+    url = urlRaw
+  }
+
+  var version = if (matchesDefaultContent) { fluentIconsVersion() } else { "" }
+  val versionField = root.get("version")
+  if (versionField != null) {
+    val versionRaw = versionField.asStr() ?: return Err("manifest `version` must be a string")
+    if (versionRaw.len == 0u64) { return Err("manifest `version` must not be empty") }
+    if (hasControlByte(versionRaw)) {
+      return Err("manifest `version` must not contain control characters")
+    }
+    version = versionRaw
+  }
+
+  var commit = if (matchesDefaultContent) { fluentIconsCommit() } else { "" }
+  val commitField = root.get("commit")
+  if (commitField != null) {
+    val commitRaw = commitField.asStr() ?: return Err("manifest `commit` must be a string")
+    if (commitRaw.len == 0u64) { return Err("manifest `commit` must not be empty") }
+    if (hasControlByte(commitRaw)) {
+      return Err("manifest `commit` must not contain control characters")
+    }
+    commit = commitRaw
+  }
+
+  Ok(SourceManifest(url, archiveSha256, contentSha256, version, commit))
+}
+
+/// Decodes a DER or PEM (`-----BEGIN CERTIFICATE-----`) X.509 CA certificate into DER bytes.
+fun parseCaCertificateBytes(raw: &Bytes): Result<Bytes, String> {
+  if (raw.len == 0u64) { return Err("CA certificate is empty") }
+  val asText = String.fromUtf8(raw.toBuf())
+  if (asText != null) {
+    val trimmed = asText.trim()
+    val beginMarker = "-----BEGIN CERTIFICATE-----"
+    val endMarker = "-----END CERTIFICATE-----"
+    val beginIndex = trimmed.find(beginMarker)
+    if (beginIndex != null) {
+      val bodyStart = beginIndex +% beginMarker.len
+      val endIndex = trimmed.findFrom(endMarker, bodyStart) ?:
+        return Err("PEM CA certificate is missing end marker")
+      val body = trimmed.slice(bodyStart, endIndex) ?:
+        return Err("invalid PEM CA certificate body")
+      var base64Bytes = Bytes.withCapacity(body.len)
+      val bodyBytes = body.utf8
+      for (byte in bodyBytes) {
+        if (byte != 32u8 && byte != 9u8 && byte != 10u8 && byte != 13u8) {
+          base64Bytes.push(byte)
+        }
+      }
+      if (base64Bytes.len == 0u64) { return Err("PEM CA certificate has empty payload") }
+      val decoded = base64Decode(base64Bytes) ?:
+        return Err("invalid base64 in PEM CA certificate")
+      if (decoded.len == 0u64 || decoded[0u64] != 0x30u8) {
+        return Err("PEM CA certificate does not decode to a DER certificate")
+      }
+      return Ok(decoded)
+    }
+  }
+  if (raw[0u64] != 0x30u8) {
+    return Err("CA certificate must be DER or PEM encoded")
+  }
+  Ok(raw.toBuf())
+}
+
+// -----------------------------------------------------------------------------
+// Content hash
+// -----------------------------------------------------------------------------
+
+/// A file of the extracted set: its path below `assets/` and SHA-256 in hexadecimal.
+data FileDigest(val path: String, val sha256: String)
+
+/// SHA-256 over one `<path>\t<sha256>\n` line per file, in ordinal path order.
+fun contentManifestSha256(files: &Buf<FileDigest>): String {
+  var sorted = files.share()
+  sorted.sortBy { left, right -> left.path < right.path }
+  var manifest = stringBuilder()
+  for (i in 0u64 until sorted.len) {
+    manifest.add(sorted[i].path)
+    manifest.add("\t")
+    manifest.add(sorted[i].sha256)
+    manifest.add("\n")
+  }
+  val text = manifest.build()
+  sha256Hex(text.utf8)
+}
+
+/// The content hash of every file below the directory `assets`.
+partial fun assetsContentSha256(filesystem: &mut Fs, assets: &String): Result<String, String> {
+  val paths = listFiles(filesystem, assets)?
+  var digests = Buf<FileDigest>()
+  for (path in paths) {
+    val bytes = readFile(filesystem, "$assets/$path")?
+    digests.push(FileDigest(path.share(), sha256Hex(bytes)))
+  }
+  Ok(contentManifestSha256(digests))
+}
+
+// -----------------------------------------------------------------------------
+// Archive
+// -----------------------------------------------------------------------------
+
+// Strips `<archive root>/assets/` from a tar entry path, or returns `null` outside `assets/`.
+private fun stripArchiveAssetsPrefix(entryPath: &String): String? {
+  val slash = entryPath.find("/") ?: return null
+  val rest = entryPath.slice(slash +% 1u64, entryPath.len) ?: return null
+  if (!rest.startsWith("assets/")) { return null }
+  rest.slice(7u64, rest.len)
+}
+
+/// The path below `assets/` an archive entry is extracted to, `null` for an entry outside
+/// the stable path shapes `assets/**/metadata.json` and `assets/**/SVG/*.svg`.
+/// Semantic icon filtering (`fluentAssetClassify`) is deferred to `loadIcons`.
+/// An entry path that could leave the target directory is an error.
+fun archiveEntryTarget(entryPath: &String): Result<String?, String> {
+  if (!isSafeRelativePath(entryPath)) { return Err("unsafe path in the archive: $entryPath") }
+  val relative = stripArchiveAssetsPrefix(entryPath) ?: return Ok(null)
+  val parts = relative.split("/")
+  val count = parts.size()
+  if (count < 2u64) { return Ok(null) }
+  val file = parts.at(count - 1u64)
+  val parent = parts.at(count - 2u64)
+  if (file == "metadata.json" || (parent == "SVG" && file.endsWith(".svg"))) {
+    Ok(Some(relative))
+  } else {
+    Ok(null)
+  }
+}
+
+/// Decompresses a gzip file of at most `maximumSize` bytes of output.
+fun gunzipBytes(compressed: &Bytes, maximumSize: U64): Result<Bytes, String> {
+  val size = gzipSize(compressed)
+  if (gzipIsError(size)) { return Err("not a gzip file") }
+  if (size > maximumSize) {
+    return Err("gzip output of $size bytes is over the limit of $maximumSize")
+  }
+  var output = Bytes.zeros(size)
+  var workspace = Bytes.zeros(gzipWorkspaceSize())
+  val written = gunzip(output, compressed, workspace)
+  if (gzipIsError(written)) { return Err("corrupt gzip data (error ${gzipErrorCode(written)})") }
+  Ok(output)
+}
+
+// Writes matching `assets/**/metadata.json` and `assets/**/SVG/*.svg` entries from `archive`.
+private partial fun extractAssets(
+  filesystem: &mut Fs,
+  archive: &Bytes,
+  assets: &String
+): Result<U64, String> {
+  var state: Array<U64, 24> = [0u64; 24]
+  var entry: Array<U64, 16> = [0u64; 16]
+  var scratch = Bytes.zeros(4096u64)
+  var createdDirectories = Set<String>()
+  var count = 0u64
+  clever_tar_reader_init(state, 0u64)
+  while (true) {
+    val next = clever_tar_next(state, archive, entry, scratch)
+    if (clever_tar_is_error(next)) {
+      return Err("corrupt tar data (error ${clever_tar_error_code(next)})")
+    }
+    if (next == 0u64) { break }
+    // Regular files are type '0', or 0 in old archives.
+    if (entry[EN_TYPEFLAG] == 48u64 || entry[EN_TYPEFLAG] == 0u64) {
+      val pathBytes = if ((entry[EN_FLAGS] & EF_PATH_IN_SCRATCH) != 0u64) {
+        scratch.sub(entry[EN_PATH_OFF], entry[EN_PATH_LEN]).toBuf()
+      } else {
+        archive.sub(entry[EN_PATH_OFF], entry[EN_PATH_LEN]).toBuf()
+      }
+      val entryPath = String.fromUtf8(pathBytes) ?: return Err("an archive path is not UTF-8")
+      val target: String? = archiveEntryTarget(entryPath)?
+      if (target != null) {
+        val path = pathJoin(assets, target)
+        val directory = pathParent(path) ?: assets.share()
+        if (createdDirectories.add(directory.share())) { makeDirs(filesystem, directory)? }
+        writeFile(filesystem, path, archive.sub(entry[EN_DATA_OFF], entry[EN_SIZE]))?
+        count = count + 1u64
+      }
+    }
+  }
+  Ok(count)
+}
+
+// Extracts `compressed` into `assets` and checks the result against `expectedContentSha256`.
+private partial fun unpackArchive(
+  filesystem: &mut Fs,
+  compressed: &Bytes,
+  assets: &String,
+  expectedContentSha256: &String
+): Result<U64, String> {
+  val archive = gunzipBytes(compressed, MAX_TAR_BYTES)?
+  val count = extractAssets(filesystem, archive, assets)?
+  val content = assetsContentSha256(filesystem, assets)?
+  if (content != expectedContentSha256) {
+    return Err("the extracted files have SHA-256 $content, expected $expectedContentSha256")
+  }
+  Ok(count)
+}
+
+// Downloads the archive from `url` to `path`, trusting `authorityCertificateBytes`.
+private fun downloadArchive(
+  filesystem: &mut Fs,
+  network: &mut Net,
+  random: &mut Rng,
+  clock: &mut Clock,
+  url: &String,
+  authorityCertificateBytes: &Bytes,
+  path: &String
+): Result<U64, String> {
+  var client = webClient()
+    .trust(authorityCertificateBytes.toBuf())
+    .maxBody(MAX_ARCHIVE_BYTES)
+    .timeout(60000u64)
+    .userAgent("icon-gen")
+  val response = client.send(network, random, clock, get(url.share()))
+  client.close(network)
+  if (response.failed()) { return Err("download failed: ${response.err}") }
+  if (response.status != 200u64) { return Err("download failed: HTTP ${response.status}") }
+  val partialPath = "$path.partial"
+  val size = writeFile(filesystem, partialPath, response.body)?
+  if (filesystem.rename(partialPath.utf8, path.utf8) != 0u64) {
+    return Err("cannot rename $partialPath to $path")
+  }
+  Ok(size)
+}
+
+// -----------------------------------------------------------------------------
+// Cache
+// -----------------------------------------------------------------------------
+
+/// The directory of extracted files in a cache directory.
+fun cacheAssetsDir(cache: &String): String = "$cache/assets"
+
+// Whether the extracted files are there and still have the manifest's pinned content hash.
+private partial fun cacheIsVerified(
+  filesystem: &mut Fs,
+  cache: &String,
+  expectedContentSha256: &String
+): Bool {
+  val marker = readTextFile(filesystem, "$cache/verified.txt").ok() ?: return false
+  if (marker.trim() != expectedContentSha256) { return false }
+  val content = assetsContentSha256(filesystem, cacheAssetsDir(cache)).ok() ?: return false
+  content == expectedContentSha256
+}
+
+private fun logLine(log: &mut Out, text: &String) { log.println(text.utf8) }
+
+/// Makes sure `<cache>/assets` holds the manifest-verified files, either from a local
+/// `--archive` tarball or by downloading over HTTPS (with optional custom `--ca-cert`).
+partial fun fetchFluentIcons(
+  filesystem: &mut Fs,
+  network: &mut Net,
+  random: &mut Rng,
+  clock: &mut Clock,
+  log: &mut Out,
+  cache: &String,
+  manifest: &SourceManifest,
+  archiveOverride: &String?,
+  authorityCertificatePath: &String?
+): Result<U64, String> {
+  if (cacheIsVerified(filesystem, cache, manifest.contentSha256)) {
+    logLine(log, "Using the verified cache in $cache")
+    return Ok(0u64)
+  }
+  makeDirs(filesystem, cache)?
+  val localArchive = archiveOverride.share()
+  val hasLocalArchive = localArchive != null
+  val archivePath = when (localArchive) {
+    is Some -> {
+      val path = localArchive.value.share()
+      logLine(log, "Using local archive $path")
+      path
+    }
+    null -> {
+      val cachedArchive = "$cache/source.tar.gz"
+      if (filesystem.fileSize(cachedArchive.utf8) is FileSize.Missing) {
+        val customCertificate = authorityCertificatePath.share()
+        val authorityCertificateBytes = when (customCertificate) {
+          is Some -> {
+            val rawCertificate = readFile(filesystem, customCertificate.value)?
+            parseCaCertificateBytes(rawCertificate)?
+          }
+          null -> githubIssuerCertificate()
+        }
+        logLine(log, "Downloading ${manifest.url}")
+        val size = downloadArchive(
+          filesystem,
+          network,
+          random,
+          clock,
+          manifest.url,
+          authorityCertificateBytes,
+          cachedArchive
+        )?
+        logLine(log, "Downloaded $size bytes")
+      }
+      cachedArchive
+    }
+  }
+
+  // From here until the new files are verified, the cache must not look valid.
+  val markerPath = "$cache/verified.txt"
+  if (
+    !(filesystem.fileSize(markerPath.utf8) is FileSize.Missing) &&
+      filesystem.remove(markerPath.utf8) != 0u64
+  ) {
+    return Err("cannot remove $markerPath")
+  }
+  val assets = cacheAssetsDir(cache)
+  removeTree(filesystem, assets)?
+
+  val compressed = readFile(filesystem, archivePath)?
+  val archiveHash = sha256Hex(compressed)
+  if (manifest.archiveSha256.len > 0u64) {
+    if (archiveHash == manifest.archiveSha256) {
+      logLine(log, "Archive SHA-256 matches: $archiveHash")
+    } else {
+      logLine(
+        log,
+        "Note: archive SHA-256 is $archiveHash, not the pinned ${manifest.archiveSha256}; checking the extracted files instead"
+      )
+    }
+  }
+  val extracted = unpackArchive(filesystem, compressed, assets, manifest.contentSha256)
+  when (extracted) {
+    is Err -> {
+      removeTree(filesystem, assets)?
+      if (hasLocalArchive) {
+        Err("$archivePath: ${extracted.error}")
+      } else {
+        Err("$archivePath: ${extracted.error}; delete it to download it again")
+      }
+    }
+    is Ok -> {
+      val marker = "${manifest.contentSha256}\n"
+      writeFile(filesystem, markerPath, marker.utf8)?
+      logLine(log, "Extracted and verified ${extracted.value} files")
+      Ok(extracted.value)
+    }
+  }
+}

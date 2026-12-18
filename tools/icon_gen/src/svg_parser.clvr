@@ -1,0 +1,534 @@
+// SPDX-License-Identifier: MIT AND Apache-2.0
+//
+// SOURCE NOTICE: this file contains Clever ports and adaptations of monochrome SVG reading,
+// whole-viewBox clip checking, bounding-box non-overlapping layer merging, and alpha
+// quantization (`svgIconParse`, `readShape`, `readRect`, `clipCoversViewBox`,
+// `clipReferenceId`, `boundsOf`, `boundsOverlap`, `boundsUnion`, `alphaByte`) from Fuju's
+// `tools/icons/fluent-icons.cs` (`SvgShape.TryReadMonochrome`, `SvgShape.ClipIsWholeBox`,
+// `SvgShape.ExtractUrlId`, `Bounds`). Fuju (https://github.com/eimsound/Fuju; Fuju's NOTICE
+// reads "Fuju / Copyright 2026 Tryanks") is licensed under the Apache License, Version 2.0
+// (`LICENSES/Apache-2.0.txt`). The ported portions were translated from C# to Clever and
+// modified by the cuju-icons-fluent contributors and remain under Apache-2.0. Other code in
+// this file (including the span-based XML scanner and `SvgReject` reporting) is offered under
+// the MIT License. See `NOTICE` and `THIRD-PARTY-NOTICES.md`.
+
+package cuju.icons.fluent.gen
+
+import cuju.{PathVerb, SvgPathCmds, svgPathParseBytes}
+import std.*
+
+// =============================================================================
+// Monochrome SVG Reader (`src/svg_parser.clvr`)
+// Scans the XML of a Microsoft Fluent UI System Icons file and reads its shapes into
+// alpha-tagged path layers. Anything the encoded icon format cannot draw exactly
+// (second colors, strokes, transforms, partial clips) is rejected with a reason.
+// =============================================================================
+
+@derive(Eq, Show)
+enum SvgReject {
+  MalformedXml,
+  NotSvg,
+  MissingViewBox,
+  ViewBoxNotAtOrigin,
+  ViewBoxNotSquareInteger,
+  UnsupportedElement,
+  PartialClip,
+  GroupFill,
+  Transform,
+  Mask,
+  ClipOnShape,
+  Stroke,
+  NotForegroundFill,
+  EvenOddFill,
+  RoundedRect,
+  InvalidNumber,
+  InvalidPathData,
+  NoShapes,
+}
+
+/// Describes why an SVG cannot be turned into a monochrome icon.
+fun svgRejectReason(reject: SvgReject): String = when (reject) {
+  SvgReject.MalformedXml -> "malformed XML"
+  SvgReject.NotSvg -> "root element is not <svg>"
+  SvgReject.MissingViewBox -> "missing or invalid viewBox"
+  SvgReject.ViewBoxNotAtOrigin -> "viewBox not at the origin"
+  SvgReject.ViewBoxNotSquareInteger -> "viewBox not a square of integer size"
+  SvgReject.UnsupportedElement -> "unsupported element"
+  SvgReject.PartialClip -> "clip path does not cover the whole viewBox"
+  SvgReject.GroupFill -> "group with a fill"
+  SvgReject.Transform -> "transform"
+  SvgReject.Mask -> "mask"
+  SvgReject.ClipOnShape -> "clip path on a shape"
+  SvgReject.Stroke -> "stroke"
+  SvgReject.NotForegroundFill -> "fill is not the foreground color"
+  SvgReject.EvenOddFill -> "even-odd fill rule"
+  SvgReject.RoundedRect -> "rounded rectangle"
+  SvgReject.InvalidNumber -> "invalid number"
+  SvgReject.InvalidPathData -> "invalid path data"
+  SvgReject.NoShapes -> "no visible shapes"
+}
+
+/// Paths filled together (nonzero winding) with one alpha, in viewBox coordinates.
+data SvgIconLayer(val alpha: U8, val verbs: Buf<PathVerb>, val coordinates: Buf<F32>)
+
+/// A monochrome icon drawing in a `[0, 0, size, size]` viewBox.
+data SvgIconShape(val size: U32, val layers: Buf<SvgIconLayer>)
+
+// -----------------------------------------------------------------------------
+// XML scanner: a flat, document-ordered element table over spans of the source
+// -----------------------------------------------------------------------------
+
+private const XML_NO_PARENT: U64 = 0xffff_ffff_ffff_ffffu64
+
+private data XmlAttr(
+  val nameStart: U64,
+  val nameEnd: U64,
+  val valueStart: U64,
+  val valueEnd: U64
+)
+
+private data XmlElement(
+  val nameStart: U64,
+  val nameEnd: U64,
+  val parent: U64,
+  val attributeStart: U64,
+  val attributeEnd: U64
+)
+
+private data XmlDoc(
+  val text: String,
+  val elements: Buf<XmlElement>,
+  val attributes: Buf<XmlAttr>
+)
+
+@noabort
+private fun isXmlSpace(byte: U8): Bool =
+  byte == 32u8 || byte == 9u8 || byte == 10u8 || byte == 13u8
+
+// Names end at white space or markup; the exact XML name alphabet does not matter here.
+@noabort
+private fun isXmlNameByte(byte: U8): Bool =
+  !isXmlSpace(byte) &&
+  byte != 60u8 && byte != 62u8 && byte != 47u8 &&   // < > /
+  byte != 61u8 && byte != 34u8 && byte != 39u8      // = " '
+
+private fun skipXmlSpace(bytes: &Bytes, from: U64): U64 {
+  var at = from
+  while (at < bytes.len && isXmlSpace(bytes[at])) decreases (bytes.len - at) { at = at + 1u64 }
+  at
+}
+
+private fun xmlNameEnd(bytes: &Bytes, from: U64): U64 {
+  var at = from
+  while (at < bytes.len && isXmlNameByte(bytes[at])) decreases (bytes.len - at) { at = at + 1u64 }
+  at
+}
+
+private fun spansEqual(
+  bytes: &Bytes,
+  firstStart: U64,
+  firstEnd: U64,
+  secondStart: U64,
+  secondEnd: U64
+): Bool {
+  if (firstEnd < firstStart || secondEnd < secondStart || firstEnd - firstStart != secondEnd - secondStart) {
+    return false
+  }
+  for (i in 0u64 until firstEnd - firstStart) {
+    if (bytes[firstStart + i] != bytes[secondStart + i]) { return false }
+  }
+  true
+}
+
+private fun spanIs(bytes: &Bytes, start: U64, end: U64, word: &String): Bool {
+  val wordBytes = word.utf8
+  if (end < start || end > bytes.len || end - start != wordBytes.len) { return false }
+  for (i in 0u64 until wordBytes.len) {
+    if (bytes[start + i] != wordBytes[i]) { return false }
+  }
+  true
+}
+
+// Offset just past the `close` marker that follows `from`, or null when it is missing.
+private fun skipPast(text: &String, close: &String, from: U64): U64? {
+  val at = text.findFrom(close, from) ?: return null
+  Some(at + close.len)
+}
+
+private fun startsAt(bytes: &Bytes, at: U64, word: &String): Bool =
+  at <= bytes.len && word.len <= bytes.len - at && spanIs(bytes, at, at + word.len, word)
+
+// Scans the attributes of a start tag from `from` up to its `>` or `/>`.
+private fun scanAttributes(bytes: &Bytes, from: U64, attributes: &mut Buf<XmlAttr>): U64? {
+  val first = attributes.len
+  var at = from
+  while (at < bytes.len) decreases (bytes.len - at) {
+    val next = skipXmlSpace(bytes, at)
+    if (next >= bytes.len) { return null }
+    if (bytes[next] == 62u8 || bytes[next] == 47u8) { return Some(next) }
+    if (next == at) { return null } // attributes are separated by white space
+    val nameEnd = xmlNameEnd(bytes, next)
+    if (nameEnd == next) { return null }
+    val equals = skipXmlSpace(bytes, nameEnd)
+    if (equals >= bytes.len || bytes[equals] != 61u8) { return null }
+    val open = skipXmlSpace(bytes, equals + 1u64)
+    if (open >= bytes.len) { return null }
+    val quote = bytes[open]
+    if (quote != 34u8 && quote != 39u8) { return null }
+    val close = bytes.findByte(quote, open + 1u64)
+    if (close >= bytes.len) { return null }
+    for (i in first until attributes.len) {
+      val seen = attributes[i]
+      if (spansEqual(bytes, seen.nameStart, seen.nameEnd, next, nameEnd)) { return null }
+    }
+    attributes.push(XmlAttr(next, nameEnd, open + 1u64, close))
+    if (close < at) { return null }
+    at = close + 1u64
+  }
+  null
+}
+
+private fun scanXml(text: &String): XmlDoc? {
+  val bytes = text.utf8
+  var elements = Buf<XmlElement>()
+  var attributes = Buf<XmlAttr>()
+  var open = Buf<U64>()
+  var at = 0u64
+  while (at < bytes.len) decreases (bytes.len - at) {
+    val openAngle = bytes.findByte(60u8, at)
+    if (openAngle >= bytes.len) { break }
+    var next = openAngle
+    if (startsAt(bytes, openAngle, "<!--")) {
+      next = skipPast(text, "-->", openAngle + 4u64) ?: return null
+    } else if (startsAt(bytes, openAngle, "<![CDATA[")) {
+      next = skipPast(text, "]]>", openAngle + 9u64) ?: return null
+    } else if (startsAt(bytes, openAngle, "<?")) {
+      next = skipPast(text, "?>", openAngle + 2u64) ?: return null
+    } else if (startsAt(bytes, openAngle, "<!")) {
+      next = skipPast(text, ">", openAngle + 2u64) ?: return null
+      for (i in openAngle until next) {
+        if (bytes[i] == 91u8) { return null } // internal DTD subsets may define entities
+      }
+    } else if (startsAt(bytes, openAngle, "</")) {
+      val nameEnd = xmlNameEnd(bytes, openAngle + 2u64)
+      val closeAngle = skipXmlSpace(bytes, nameEnd)
+      if (closeAngle >= bytes.len || bytes[closeAngle] != 62u8) { return null }
+      val top = open.pop() ?: return null
+      val element = elements[top]
+      if (!spansEqual(bytes, element.nameStart, element.nameEnd, openAngle + 2u64, nameEnd)) {
+        return null
+      }
+      next = closeAngle + 1u64
+    } else {
+      val nameEnd = xmlNameEnd(bytes, openAngle + 1u64)
+      if (nameEnd == openAngle + 1u64) { return null }
+      val attributeStart = attributes.len
+      val tagEnd = scanAttributes(bytes, nameEnd, attributes) ?: return null
+      val selfClosing = bytes[tagEnd] == 47u8
+      val closeAngle = if (selfClosing) { tagEnd + 1u64 } else { tagEnd }
+      if (closeAngle >= bytes.len || bytes[closeAngle] != 62u8) { return null }
+      if (open.len == 0u64 && elements.len > 0u64) { return null } // a second root
+      val parent = if (open.len > 0u64) { open[open.len - 1u64] } else { XML_NO_PARENT }
+      if (!selfClosing) { open.push(elements.len) }
+      elements.push(XmlElement(openAngle + 1u64, nameEnd, parent, attributeStart, attributes.len))
+      next = closeAngle + 1u64
+    }
+    if (next <= at) { return null }
+    at = next
+  }
+  if (open.len > 0u64 || elements.len == 0u64) { return null }
+  Some(XmlDoc(text.share(), elements, attributes))
+}
+
+private fun elementIs(document: &XmlDoc, index: U64, name: &String): Bool {
+  val element = document.elements[index]
+  spanIs(document.text.utf8, element.nameStart, element.nameEnd, name)
+}
+
+private fun attrOf(document: &XmlDoc, index: U64, name: &String): String? {
+  val element = document.elements[index]
+  for (i in element.attributeStart until element.attributeEnd) {
+    val attribute = document.attributes[i]
+    if (spanIs(document.text.utf8, attribute.nameStart, attribute.nameEnd, name)) {
+      return document.text.slice(attribute.valueStart, attribute.valueEnd)
+    }
+  }
+  null
+}
+
+private fun hasAttr(document: &XmlDoc, index: U64, name: &String): Bool =
+  attrOf(document, index, name) != null
+
+// Whether the attribute is present with a value other than `none`.
+private fun hasPaintAttr(document: &XmlDoc, index: U64, name: &String): Bool {
+  val value = attrOf(document, index, name) ?: return false
+  value != "none"
+}
+
+// -----------------------------------------------------------------------------
+// Attribute values
+// -----------------------------------------------------------------------------
+
+private fun parseFinite(text: &String): F64? {
+  val value = parseF64(text.trim()).ok() ?: return null
+  // `inf` and `nan` parse as numbers, but are not SVG numbers.
+  if (value - value == 0.0f64) { Some(value) } else { null }
+}
+
+private fun numberAttr(
+  document: &XmlDoc,
+  index: U64,
+  name: &String,
+  fallback: F64
+): Result<F64, SvgReject> {
+  val raw = attrOf(document, index, name) ?: return Ok(fallback)
+  val value = parseFinite(raw) ?: return Err(SvgReject.InvalidNumber)
+  Ok(value)
+}
+
+private fun readViewBoxSize(document: &XmlDoc): Result<U32, SvgReject> {
+  val raw = attrOf(document, 0u64, "viewBox") ?: return Err(SvgReject.MissingViewBox)
+  val words = raw.replace(",", " ").replace("\t", " ").replace("\n", " ").split(" ")
+  var numbers = Buf<F64>()
+  for (i in 0u64 until words.size()) {
+    val word = words.at(i)
+    if (word.len > 0u64) {
+      val number = parseFinite(word) ?: return Err(SvgReject.MissingViewBox)
+      numbers.push(number)
+    }
+  }
+  if (numbers.len != 4u64) { return Err(SvgReject.MissingViewBox) }
+  if (numbers[0u64] != 0.0f64 || numbers[1u64] != 0.0f64) {
+    return Err(SvgReject.ViewBoxNotAtOrigin)
+  }
+  val width = numbers[2u64]
+  val height = numbers[3u64]
+  if (width != height || width < 1.0f64 || width > 65536.0f64 || width.trunc() != width) {
+    return Err(SvgReject.ViewBoxNotSquareInteger)
+  }
+  Ok(width.truncU32())
+}
+
+// `url(#id)` -> `id`, also with a quoted reference.
+private fun clipReferenceId(reference: &String): String? {
+  val trimmed = reference.trim()
+  if (!trimmed.startsWith("url(") || !trimmed.endsWith(")")) { return null }
+  val inner = trimmed.slice(4u64, trimmed.len - 1u64) ?: return null
+  val target = inner.replace("\"", "").replace("'", "").trim()
+  if (!target.startsWith("#") || target.len < 2u64) { return null }
+  target.slice(1u64, target.len)
+}
+
+// Whether a `clip-path` reference names a `<clipPath>` holding one plain rectangle that
+// covers the whole viewBox, so that clipping to it changes nothing.
+private fun clipCoversViewBox(document: &XmlDoc, reference: &String, size: U32): Bool {
+  val id = clipReferenceId(reference) ?: return false
+  var clip = XML_NO_PARENT
+  for (i in 0u64 until document.elements.len) {
+    if (elementIs(document, i, "clipPath")) {
+      val candidate = attrOf(document, i, "id") ?: ""
+      if (candidate == id) {
+        clip = i
+        break
+      }
+    }
+  }
+  if (clip == XML_NO_PARENT || hasAttr(document, clip, "transform")) { return false }
+  val units = attrOf(document, clip, "clipPathUnits") ?: "userSpaceOnUse"
+  if (units != "userSpaceOnUse") { return false }
+
+  var rectangleIndex = XML_NO_PARENT
+  for (i in clip + 1u64 until document.elements.len) {
+    if (document.elements[i].parent == clip) {
+      if (rectangleIndex != XML_NO_PARENT) { return false }
+      rectangleIndex = i
+    }
+  }
+  if (rectangleIndex == XML_NO_PARENT || !elementIs(document, rectangleIndex, "rect")) {
+    return false
+  }
+  if (
+    hasAttr(document, rectangleIndex, "transform") || hasAttr(document, rectangleIndex, "rx") ||
+      hasAttr(document, rectangleIndex, "ry") || hasAttr(document, rectangleIndex, "clip-path")
+  ) {
+    return false
+  }
+  val x = numberAttr(document, rectangleIndex, "x", 0.0f64).ok() ?: return false
+  val y = numberAttr(document, rectangleIndex, "y", 0.0f64).ok() ?: return false
+  val width = numberAttr(document, rectangleIndex, "width", 0.0f64).ok() ?: return false
+  val height = numberAttr(document, rectangleIndex, "height", 0.0f64).ok() ?: return false
+  val side = size.toF64()
+  x <= 0.0f64 && y <= 0.0f64 && x + width >= side && y + height >= side
+}
+
+// -----------------------------------------------------------------------------
+// Shapes
+// -----------------------------------------------------------------------------
+
+private data ShapeBounds(
+  val minimumX: F32,
+  val minimumY: F32,
+  val maximumX: F32,
+  val maximumY: F32
+)
+
+// Control points bound their curves, so disjoint boxes mean disjoint shapes.
+private fun boundsOf(coordinates: &Buf<F32>): ShapeBounds {
+  if (coordinates.len < 2u64) { return ShapeBounds(0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+  var minimumX = coordinates[0u64]
+  var minimumY = coordinates[1u64]
+  var maximumX = minimumX
+  var maximumY = minimumY
+  for (i in 0u64 until coordinates.len / 2u64) {
+    val x = coordinates[i * 2u64]
+    val y = coordinates[i * 2u64 + 1u64]
+    if (x < minimumX) { minimumX = x }
+    if (x > maximumX) { maximumX = x }
+    if (y < minimumY) { minimumY = y }
+    if (y > maximumY) { maximumY = y }
+  }
+  ShapeBounds(minimumX, minimumY, maximumX, maximumY)
+}
+
+private fun boundsOverlap(first: &ShapeBounds, second: &ShapeBounds): Bool =
+  first.minimumX < second.maximumX && second.minimumX < first.maximumX &&
+  first.minimumY < second.maximumY && second.minimumY < first.maximumY
+
+private fun boundsUnion(first: &ShapeBounds, second: &ShapeBounds): ShapeBounds = ShapeBounds(
+  if (first.minimumX < second.minimumX) { first.minimumX } else { second.minimumX },
+  if (first.minimumY < second.minimumY) { first.minimumY } else { second.minimumY },
+  if (first.maximumX > second.maximumX) { first.maximumX } else { second.maximumX },
+  if (first.maximumY > second.maximumY) { first.maximumY } else { second.maximumY }
+)
+
+private fun readRect(document: &XmlDoc, index: U64): Result<SvgPathCmds, SvgReject> {
+  if (hasAttr(document, index, "rx") || hasAttr(document, index, "ry")) {
+    return Err(SvgReject.RoundedRect)
+  }
+  val x = numberAttr(document, index, "x", 0.0f64)?
+  val y = numberAttr(document, index, "y", 0.0f64)?
+  val width = numberAttr(document, index, "width", 0.0f64)?
+  val height = numberAttr(document, index, "height", 0.0f64)?
+  var verbs = Buf<PathVerb>()
+  var coordinates = Buf<F32>()
+  if (width > 0.0f64 && height > 0.0f64) {
+    val left = x.toF32()
+    val top = y.toF32()
+    val right = (x + width).toF32()
+    val bottom = (y + height).toF32()
+    verbs.push(PathVerb.Move)
+    coordinates.push(left)
+    coordinates.push(top)
+    verbs.push(PathVerb.Line)
+    coordinates.push(right)
+    coordinates.push(top)
+    verbs.push(PathVerb.Line)
+    coordinates.push(right)
+    coordinates.push(bottom)
+    verbs.push(PathVerb.Line)
+    coordinates.push(left)
+    coordinates.push(bottom)
+    verbs.push(PathVerb.Close)
+  }
+  Ok(SvgPathCmds(verbs, coordinates, true))
+}
+
+// Reads the geometry of a `<path>` or `<rect>`; empty when it draws nothing.
+private fun readShape(
+  document: &XmlDoc,
+  index: U64,
+  isPath: Bool
+): Result<SvgPathCmds, SvgReject> {
+  if (hasPaintAttr(document, index, "stroke")) { return Err(SvgReject.Stroke) }
+  if (hasAttr(document, index, "transform")) { return Err(SvgReject.Transform) }
+  if (hasAttr(document, index, "clip-path")) { return Err(SvgReject.ClipOnShape) }
+  if (hasAttr(document, index, "mask")) { return Err(SvgReject.Mask) }
+  val nothing = SvgPathCmds(Buf<PathVerb>(), Buf<F32>(), true)
+  val fill = (attrOf(document, index, "fill") ?: "").toLowerAscii()
+  if (fill == "none") { return Ok(nothing) }
+  if (fill != "#212121" && fill != "#242424") { return Err(SvgReject.NotForegroundFill) }
+  val fillRule = attrOf(document, index, "fill-rule") ?: "nonzero"
+  if (fillRule == "evenodd") { return Err(SvgReject.EvenOddFill) }
+  if (!isPath) { return readRect(document, index) }
+  val pathData = attrOf(document, index, "d") ?: return Ok(nothing)
+  val commands = svgPathParseBytes(pathData.utf8)
+  if (!commands.valid) { return Err(SvgReject.InvalidPathData) }
+  Ok(commands)
+}
+
+// Half to even, like the encoder's coordinate rounding.
+private fun alphaByte(opacity: F64): U8 {
+  val scaled = (opacity * 255.0f64).roundEven()
+  if (scaled <= 0.0f64) {
+    0u8
+  } else if (scaled >= 255.0f64) {
+    255u8
+  } else {
+    scaled.truncU32().truncU8()
+  }
+}
+
+/// Reads a monochrome SVG icon. Every shape is a layer of its own, because where two shapes
+/// overlap their windings must not cancel; consecutive shapes of equal alpha are joined into
+/// one layer as long as their bounding boxes do not overlap.
+fun svgIconParse(text: &String): Result<SvgIconShape, SvgReject> {
+  val document = scanXml(text) ?: return Err(SvgReject.MalformedXml)
+  if (!elementIs(document, 0u64, "svg")) { return Err(SvgReject.NotSvg) }
+  val size = readViewBoxSize(document)?
+
+  var layers = Buf<SvgIconLayer>()
+  var bounds = ShapeBounds(0.0f32, 0.0f32, 0.0f32, 0.0f32) // of the last layer
+  // Per element: the opacity its children inherit, or null when they are not drawn.
+  var inherited = Buf<F64?>()
+  inherited.push(Some(1.0f64))
+
+  for (i in 1u64 until document.elements.len) {
+    val outer = inherited[document.elements[i].parent]
+    var inner: F64? = null
+    if (outer != null) {
+      val isPath = elementIs(document, i, "path")
+      if (elementIs(document, i, "g")) {
+        if (hasPaintAttr(document, i, "fill")) { return Err(SvgReject.GroupFill) }
+        if (hasPaintAttr(document, i, "stroke")) { return Err(SvgReject.Stroke) }
+        if (hasAttr(document, i, "transform")) { return Err(SvgReject.Transform) }
+        if (hasAttr(document, i, "mask")) { return Err(SvgReject.Mask) }
+        val clip = attrOf(document, i, "clip-path") ?: "none"
+        if (clip != "none" && !clipCoversViewBox(document, clip, size)) {
+          return Err(SvgReject.PartialClip)
+        }
+        inner = Some(outer * numberAttr(document, i, "opacity", 1.0f64)?)
+      } else if (isPath || elementIs(document, i, "rect")) {
+        val commands = readShape(document, i, isPath)?
+        val opacity = outer * numberAttr(document, i, "opacity", 1.0f64)?
+        val alpha = alphaByte(opacity * numberAttr(document, i, "fill-opacity", 1.0f64)?)
+        if (commands.verbs.len > 0u64) {
+          val box = boundsOf(commands.coordinates)
+          val last = layers.len
+          if (
+            last > 0u64 && layers[last - 1u64].alpha == alpha && !boundsOverlap(bounds, box)
+          ) {
+            val joined = layers.pop() ?: return Err(SvgReject.NoShapes)
+            var verbs = joined.verbs.share()
+            var coordinates = joined.coordinates.share()
+            verbs.extend(commands.verbs)
+            coordinates.extend(commands.coordinates)
+            layers.push(SvgIconLayer(alpha, verbs, coordinates))
+            bounds = boundsUnion(bounds, box)
+          } else {
+            layers.push(SvgIconLayer(alpha, commands.verbs.share(), commands.coordinates.share()))
+            bounds = box
+          }
+        }
+      } else if (
+        !elementIs(document, i, "defs") && !elementIs(document, i, "title") &&
+          !elementIs(document, i, "desc")
+      ) {
+        return Err(SvgReject.UnsupportedElement)
+      }
+    }
+    inherited.push(inner)
+  }
+
+  if (layers.len == 0u64) { return Err(SvgReject.NoShapes) }
+  Ok(SvgIconShape(size, layers))
+}

@@ -1,0 +1,266 @@
+package cuju.icons.fluent
+
+import cuju.*
+import cuju.icons.fluent.codec.{FluentSystemIconStyle}
+import std.*
+
+// =============================================================================
+// Core Data Model & `Ui` Drawing Extensions (`src/types.clvr`)
+// Defines the icon model (`FluentIconMeta`, `FluentSystemIcon`) and renders
+// filled multi-layer vector icons on both `GpuScene` and `PaintSink`.
+// `FluentSystemIcon.encoded` holds the compact path format decoded by `src/decoder.clvr`.
+// =============================================================================
+
+internal const FLUENT_SYSTEM_ICON_PATH_SEED: U64 = 0x4653_4943_0000_0001u64
+
+/// Lightweight catalog metadata without the encoded path geometry payload.
+@derive(Eq, Show)
+data FluentIconMeta(
+  val name: String,
+  val size: U32,
+  val style: FluentSystemIconStyle
+)
+
+data FluentSystemIcon(
+  val name: String,
+  val size: U32,
+  val style: FluentSystemIconStyle,
+  val mirroredWhenRtl: Bool,
+  val encoded: String
+)
+
+private data ResolvedIconPaint(val color: U32, val viewBox: F32)
+
+/// Color in `mode` of an icon drawn without one, when no design system has set
+/// `setForegroundColors`.
+@noabort
+fun fluentSystemIconDefaultColor(mode: ThemeMode): U32 = when (mode) {
+  ThemeMode.Light -> 0x0000_00e4u32
+  ThemeMode.Dark -> 0xffff_ffffu32
+  ThemeMode.HighContrast -> 0xffff_ffffu32
+}
+
+private fun resolveIconPaint(
+  ui: &mut Ui,
+  icon: &FluentSystemIcon,
+  colorRgba8: U32?
+): ResolvedIconPaint {
+  val color = colorRgba8 ?: (ui.foregroundColor() ?: fluentSystemIconDefaultColor(ui.st.themeMode))
+  val viewBox = if (icon.size > 0u32) { icon.size.toF32() } else { 20.0f32 }
+  ResolvedIconPaint(color, viewBox)
+}
+
+/// Returns a copy of `icon` with `mirroredWhenRtl` set to `mirrored`, controlling whether
+/// the icon is flipped horizontally in right-to-left layouts.
+fun fluentSystemIconWithMirroredRtl(icon: &FluentSystemIcon, mirrored: Bool): FluentSystemIcon =
+  FluentSystemIcon(
+    icon.name.share(),
+    icon.size,
+    icon.style,
+    mirrored,
+    icon.encoded.share()
+  )
+
+private fun fluentSystemIconPayloadHash(icon: &FluentSystemIcon): U64 {
+  val nameHash = widgetIdMixTag(FLUENT_SYSTEM_ICON_PATH_SEED, icon.name)
+  val payloadHash = widgetIdMixTag(nameHash, icon.encoded)
+  widgetIdMixU64(payloadHash, icon.size.toU64())
+}
+
+private fun fluentSystemIconPathId(icon: &FluentSystemIcon, layerIndex: U64, mirrored: Bool): U32 {
+  val baseHash = fluentSystemIconPayloadHash(icon)
+  val combinedHash = widgetIdMixU64(
+    baseHash,
+    (layerIndex << 1u64) | (if (mirrored) { 1u64 } else { 0u64 })
+  )
+  // Keep bit 30 set (`0x4000_0000`) to avoid colliding with low app-defined path IDs.
+  (combinedHash.truncU32() & 0x3fff_ffffu32) | 0x4000_0000u32
+}
+
+private fun fluentSystemIconLayerColor(baseColor: U32, layerAlpha: U8): U32 {
+  if (layerAlpha == 255u8) {
+    baseColor
+  } else {
+    rgbaWithAlpha(baseColor, premultiplyChannel(rgbaA(baseColor), layerAlpha))
+  }
+}
+
+/// Decodes and paints a `FluentSystemIcon` inside `bounds` without advancing the layout
+/// cursor, scaling uniformly from its square `size` viewBox and mirroring horizontally
+/// when `icon.mirroredWhenRtl && ui.st.isRtl`.
+/// Defaults to the current theme's primary foreground color when `colorRgba8 == null`;
+/// fully transparent colors (`rgbaA(color) == 0u8`, including `0u32`) emit no paint ops.
+fun fluentSystemIconPaintAt(
+  ui: &mut Ui,
+  icon: &FluentSystemIcon,
+  bounds: Rect,
+  colorRgba8: U32? = null
+) {
+  val resolved = resolveIconPaint(ui, icon, colorRgba8)
+  val color = resolved.color
+  if (rgbaA(color) == 0u8) { return }
+  val viewBoxSize = resolved.viewBox
+  val iconSize = f32Max(1.0f32, f32Min(bounds.width, bounds.height))
+  val scale = iconSize / viewBoxSize
+  val mirrorX = icon.mirroredWhenRtl && ui.st.isRtl
+  val decoded = fluentIconDecodeLayers(icon.encoded, viewBoxSize, mirrorX)
+  if (!decoded.ok || decoded.layers.len == 0u64) { return }
+
+  val viewBoxBounds = Rect(0.0f32, 0.0f32, viewBoxSize, viewBoxSize)
+  val drawBounds = Rect(
+    bounds.x + (bounds.width - iconSize) * 0.5f32,
+    bounds.y + (bounds.height - iconSize) * 0.5f32,
+    iconSize,
+    iconSize
+  )
+
+  for (layerIndex in 0u64 until decoded.layers.len) {
+    val layer = decoded.layers[layerIndex]
+    val layerCommands = fluentIconLayerToSvgCmds(decoded, layerIndex)
+    if (layerCommands.valid && layerCommands.verbs.len > 0u64) {
+      val layerColor = fluentSystemIconLayerColor(color, layer.alpha)
+      val pathId = fluentSystemIconPathId(icon, layerIndex, mirrorX)
+      if (ui.isGpuMode()) {
+        val contours = pathFlattenCommands(
+          layerCommands,
+          drawBounds.x,
+          drawBounds.y,
+          scale,
+          PATH_FLATTEN_TOLERANCE
+        )
+        val triangulated = pathTriangulateFill(contours)
+        if (triangulated.vertices.len > 0u64) {
+          val fillBounds =
+            if (triangulated.bounds.width > 0.0f32 && triangulated.bounds.height > 0.0f32) {
+              triangulated.bounds
+            } else {
+              drawBounds
+            }
+          ui.paintVectorPath(
+            pathId,
+            viewBoxBounds,
+            Bytes(),
+            fillBounds,
+            false,
+            0.0f32,
+            layerColor,
+            triangulated.vertices
+          )
+        }
+      } else {
+        val svgBytes = fluentIconCmdsToSvgBytes(layerCommands)
+        ui.paintVectorPath(
+          pathId,
+          viewBoxBounds,
+          svgBytes,
+          drawBounds,
+          false,
+          0.0f32,
+          layerColor,
+          Buf<PathVertexCmd>()
+        )
+      }
+    }
+  }
+}
+
+/// Allocates a square layout box and draws a `FluentSystemIcon` on `GpuScene` / `PaintSink`.
+/// When `sizePixels <= 0.0f32`, uses the icon's native viewBox `size`.
+/// Defaults to the current theme's primary foreground color when `colorRgba8 == null`.
+fun fluentSystemIconDraw(
+  ui: &mut Ui,
+  id: String,
+  icon: &FluentSystemIcon,
+  sizePixels: F32 = 0.0f32,
+  colorRgba8: U32? = null,
+  accessibleName: String = ""
+) {
+  val resolved = resolveIconPaint(ui, icon, colorRgba8)
+  val color = resolved.color
+  val iconSize = if (f32IsFinite(sizePixels) && sizePixels > 0.0f32) {
+    f32Max(1.0f32, sizePixels)
+  } else {
+    resolved.viewBox
+  }
+  val mirrorFlag = if (icon.mirroredWhenRtl && ui.st.isRtl) { 1u64 } else { 0u64 }
+  val nodeId = ui.childId(id)
+  val bounds = ui.allocRect(iconSize, iconSize)
+  val propertiesHash = widgetIdMixU64(
+    widgetIdMixU64(nodeId, fluentSystemIconPayloadHash(icon)),
+    mirrorFlag
+  )
+  val appearanceHash = widgetIdMixU64(color.toU64(), f32ToBits(iconSize).toU64())
+  val decision = ui.decideLeafUpdate(nodeId, propertiesHash, appearanceHash, bounds)
+
+  val spanStart = sceneBeginSpan(ui.scene)
+  var finalSpan = primitiveSpanEmpty()
+
+  if (decision == RetainedDecision.ReuseMemo) {
+    if (ui.isGpuMode()) {
+      val replayedSpan = ui.tryReplayLeafGpu(nodeId)
+      if (replayedSpan != null) {
+        finalSpan = replayedSpan
+        ui.markMemoHit()
+      } else {
+        fluentSystemIconPaintAt(ui, icon, bounds, color)
+        finalSpan = sceneEndSpan(ui.scene, spanStart)
+        ui.markFullRebuild()
+      }
+    } else if (ui.tryRetainPaintNode(nodeId, bounds.x, bounds.y)) {
+      ui.markMemoHit()
+    } else {
+      val opened = ui.beginPaintNode(nodeId, bounds, id.utf8)
+      fluentSystemIconPaintAt(ui, icon, bounds, color)
+      if (opened) { ui.endPaintNode() }
+      ui.markFullRebuild()
+    }
+  } else {
+    val opened = ui.beginPaintNode(nodeId, bounds, id.utf8)
+    fluentSystemIconPaintAt(ui, icon, bounds, color)
+    if (opened) { ui.endPaintNode() }
+    finalSpan = sceneEndSpan(ui.scene, spanStart)
+    ui.markFullRebuild()
+  }
+
+  ui.recordMemoEntry(nodeId, propertiesHash, appearanceHash, bounds, finalSpan)
+
+  val arenaIndex = ui.pushArenaNode(
+    nodeId,
+    NodeKind.Path,
+    NODE_FLAG_VISIBLE,
+    propertiesHash,
+    appearanceHash,
+    bounds,
+    NODE_NONE
+  )
+  ui.recordChildMeta(arenaIndex, finalSpan)
+  ui.pushA11yNode(nodeId, A11yRole.Image, 0u32, bounds, accessibleName, "")
+}
+
+impl Ui {
+  /// Allocates and renders a Microsoft Fluent UI System Icon.
+  /// Defaults to the icon's native viewBox `size` when `sizePixels <= 0.0f32` and the
+  /// current theme's primary foreground color when `colorRgba8 == null`.
+  fun fluentSystemIcon(
+    &mut this,
+    id: String,
+    icon: &FluentSystemIcon,
+    sizePixels: F32 = 0.0f32,
+    colorRgba8: U32? = null,
+    accessibleName: String = ""
+  ) {
+    fluentSystemIconDraw(this, id, icon, sizePixels, colorRgba8, accessibleName)
+  }
+
+  /// Paints a Microsoft Fluent UI System Icon inside an already-allocated `bounds`
+  /// without advancing the layout cursor.
+  /// Defaults to the current theme's primary foreground color when `colorRgba8 == null`.
+  fun fluentSystemIconDrawAt(
+    &mut this,
+    icon: &FluentSystemIcon,
+    bounds: Rect,
+    colorRgba8: U32? = null
+  ) {
+    fluentSystemIconPaintAt(this, icon, bounds, colorRgba8)
+  }
+}

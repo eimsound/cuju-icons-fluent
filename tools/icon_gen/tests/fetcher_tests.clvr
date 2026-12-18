@@ -1,0 +1,334 @@
+import cuju.icons.fluent.gen.*
+import std.*
+
+// =============================================================================
+// Fetcher & Command Line Tests (`tests/fetcher_tests.clvr`)
+// The pure parts of fetching, manifest/CA parsing, and the command line. Every
+// `*Smoke` function returns 1 on success and a distinct code per failed check.
+// =============================================================================
+
+export fun pathSmoke(): I32 {
+  if (!isSafeRelativePath("src/generated")) { return 10i32 }
+  if (!isSafeRelativePath("artifacts/fluent-icons/1.1.347")) { return 11i32 }
+  if (!isSafeRelativePath("..a/b..")) { return 12i32 }
+  if (isSafeRelativePath("")) { return 13i32 }
+  if (isSafeRelativePath("/etc")) { return 14i32 }
+  if (isSafeRelativePath("a/../b")) { return 15i32 }
+  if (isSafeRelativePath("..")) { return 16i32 }
+  if (isSafeRelativePath("./a")) { return 17i32 }
+  if (isSafeRelativePath("a//b")) { return 18i32 }
+  if (isSafeRelativePath("a/")) { return 19i32 }
+  1i32
+}
+
+// The extraction target of an entry, `ignored` or `unsafe`.
+private fun targetOf(entryPath: &String): String {
+  val target = archiveEntryTarget(entryPath)
+  when (target) {
+    is Err -> "unsafe"
+    is Ok -> target.value.share() ?: "ignored"
+  }
+}
+
+export fun archiveEntrySmoke(): I32 {
+  // Stable path shapes `assets/**/metadata.json` and `assets/**/SVG/*.svg` are extracted;
+  // semantic filtering (`_color.svg`, `_ltr.svg`, nested metadata) is deferred to `loadIcons`.
+  if (targetOf("root/assets/Add/metadata.json") != "Add/metadata.json") { return 10i32 }
+  val svg = "Add/SVG/ic_fluent_add_20_regular.svg"
+  if (targetOf("root/assets/$svg") != svg) { return 11i32 }
+  val localized = "Text Bold/ko/SVG/ic_fluent_text_bold_16_filled.svg"
+  if (targetOf("root/assets/$localized") != localized) { return 12i32 }
+  val colorSvg = "Add/SVG/ic_fluent_add_20_color.svg"
+  if (targetOf("root/assets/$colorSvg") != colorSvg) { return 13i32 }
+  val nestedMetadata = "Add/ko/metadata.json"
+  if (targetOf("root/assets/$nestedMetadata") != nestedMetadata) { return 14i32 }
+  if (targetOf("root/README.md") != "ignored") { return 20i32 }
+  if (targetOf("root/assets/Add/PDF/ic_fluent_add_20_regular.pdf") != "ignored") { return 21i32 }
+  if (targetOf("root/assets/Add/PDF/ic_fluent_add_20_regular.svg") != "ignored") { return 22i32 }
+  if (targetOf("root/assets/Add/SVG/readme.txt") != "ignored") { return 23i32 }
+  if (targetOf("root/assets/metadata.json") != "ignored") { return 24i32 }
+  if (targetOf("root/assets/../metadata.json") != "unsafe") { return 30i32 }
+  if (targetOf("/root/assets/Add/metadata.json") != "unsafe") { return 31i32 }
+  if (targetOf("root/assets//metadata.json") != "unsafe") { return 32i32 }
+  if (targetOf("../assets/Add/metadata.json") != "unsafe") { return 33i32 }
+  1i32
+}
+
+export fun hashSmoke(): I32 {
+  // FIPS 180-4 example
+  val abcDigest = sha256Hex(b"abc")
+  if (abcDigest != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") {
+    return 10i32
+  }
+  val empty = sha256Hex(b"")
+  if (empty != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") { return 11i32 }
+
+  // The manifest is in ordinal path order (`S` before `m`) whatever the input order is.
+  val expected = "b2083541d9295caad3cba3f0e8ece854ad2a56f0c7be440fefbcc9a0f044ebad"
+  var files = Buf<FileDigest>()
+  files.push(FileDigest("A/metadata.json", empty.share()))
+  files.push(FileDigest("A/SVG/b.svg", abcDigest.share()))
+  if (contentManifestSha256(files) != expected) { return 20i32 }
+  var reversed = Buf<FileDigest>()
+  reversed.push(FileDigest("A/SVG/b.svg", abcDigest.share()))
+  reversed.push(FileDigest("A/metadata.json", empty.share()))
+  if (contentManifestSha256(reversed) != expected) { return 21i32 }
+  reversed.push(FileDigest("A/extra", empty.share()))
+  if (contentManifestSha256(reversed) == expected) { return 22i32 }
+  if (contentManifestSha256(Buf<FileDigest>()) != empty) { return 23i32 }
+  1i32
+}
+
+export fun gunzipSmoke(): I32 {
+  var packed = x"1f8b08000000000000ffcb48cdc9c957c840905c003b7c8adf12000000"
+  val text = gunzipBytes(packed, 18u64).ok() ?: return 10i32
+  if (text != b"hello hello hello\n") { return 11i32 }
+  if (gunzipBytes(packed, 17u64).ok() != null) { return 12i32 }
+  if (gunzipBytes(b"not gzip", 100u64).ok() != null) { return 13i32 }
+  packed[packed.len - 5u64] = packed[packed.len - 5u64] ^ 1u8 // CRC-32
+  if (gunzipBytes(packed, 18u64).ok() != null) { return 14i32 }
+  1i32
+}
+
+export fun manifestSmoke(): I32 {
+  val contentHexadecimal = "BEA147EB7C40E26EA40CED5F97CAA0A1D0145965B84E3763638389F7399EB402"
+  val archiveHexadecimal = "0a725d0b136a1194622a30f3eccbc048e4f685a576d40212251c43df07c94273"
+  val fullJson =
+    "{\"url\":\"https://mirror.example/icons.tar.gz\",\"archiveSha256\":\"$archiveHexadecimal\",\"contentSha256\":\"$contentHexadecimal\"}"
+  val full = parseSourceManifest(fullJson).ok() ?: return 10i32
+  if (full.url != "https://mirror.example/icons.tar.gz") { return 11i32 }
+  if (full.archiveSha256 != archiveHexadecimal) { return 12i32 }
+  if (full.contentSha256 != fluentIconsContentSha256()) { return 13i32 }
+  // Matching default contentSha256 preserves default version/commit when omitted
+  if (full.version != fluentIconsVersion() || full.commit != fluentIconsCommit()) { return 130i32 }
+
+  // Minimal manifest with custom contentSha256 leaves version/commit empty
+  val minimal = parseSourceManifest("{\"contentSha256\":\"$archiveHexadecimal\"}").ok()
+    ?: return 14i32
+  if (minimal.url != fluentIconsUrl() || minimal.archiveSha256 != "") { return 15i32 }
+  if (minimal.contentSha256 != archiveHexadecimal) { return 16i32 }
+  if (minimal.version != "" || minimal.commit != "") { return 17i32 }
+
+  // Custom manifest with explicit version and commit
+  val customMetadataJson =
+    "{\"url\":\"https://mirror.example/v2.tar.gz\",\"contentSha256\":\"$archiveHexadecimal\",\"version\":\"1.1.350\",\"commit\":\"abcdef0123456789\"}"
+  val customMetadata = parseSourceManifest(customMetadataJson).ok() ?: return 18i32
+  if (customMetadata.version != "1.1.350" || customMetadata.commit != "abcdef0123456789") {
+    return 19i32
+  }
+
+  // Invalid manifests rejected
+  if (parseSourceManifest("not json").ok() != null) { return 20i32 }
+  if (parseSourceManifest("{}").ok() != null) { return 21i32 }
+  if (parseSourceManifest("{\"contentSha256\":\"short\"}").ok() != null) { return 22i32 }
+  if (
+    parseSourceManifest(
+      "{\"contentSha256\":\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"}"
+    ).ok() != null
+  ) {
+    return 23i32
+  }
+  if (
+    parseSourceManifest("{\"contentSha256\":\"$archiveHexadecimal\",\"archiveSha256\":\"bad\"}")
+      .ok() != null
+  ) {
+    return 24i32
+  }
+  if (
+    parseSourceManifest("{\"contentSha256\":\"$archiveHexadecimal\",\"url\":\"\"}").ok() != null
+  ) {
+    return 25i32
+  }
+  if (
+    parseSourceManifest("{\"contentSha256\":\"$archiveHexadecimal\",\"version\":\"\"}").ok() != null
+  ) {
+    return 26i32
+  }
+  if (
+    parseSourceManifest("{\"contentSha256\":\"$archiveHexadecimal\",\"commit\":\"\"}").ok() != null
+  ) {
+    return 27i32
+  }
+  if (
+    parseSourceManifest("{\"contentSha256\":\"$archiveHexadecimal\",\"version\":123}").ok() != null
+  ) {
+    return 28i32
+  }
+  if (
+    parseSourceManifest("{\"contentSha256\":\"$archiveHexadecimal\",\"commit\":true}").ok() != null
+  ) {
+    return 29i32
+  }
+  if (
+    parseSourceManifest(
+      "{\"contentSha256\":\"$archiveHexadecimal\",\"version\":\"1.1.350\\n// injected\"}"
+    ).ok() != null
+  ) {
+    return 30i32
+  }
+  if (
+    parseSourceManifest(
+      "{\"contentSha256\":\"$archiveHexadecimal\",\"commit\":\"abc\\rdef\"}"
+    ).ok() != null
+  ) {
+    return 31i32
+  }
+  if (
+    parseSourceManifest(
+      "{\"contentSha256\":\"$archiveHexadecimal\",\"version\":\"1.1\\t350\"}"
+    ).ok() != null
+  ) {
+    return 32i32
+  }
+  if (
+    parseSourceManifest(
+      "{\"contentSha256\":\"$archiveHexadecimal\",\"commit\":\"abc\\u007fdef\"}"
+    ).ok() != null
+  ) {
+    return 33i32
+  }
+  if (
+    parseSourceManifest(
+      "{\"contentSha256\":\"$archiveHexadecimal\",\"url\":\"https://mirror.example/a\\nb\"}"
+    ).ok() != null
+  ) {
+    return 34i32
+  }
+  1i32
+}
+
+export fun caCertSmoke(): I32 {
+  val binaryCertificate = x"3006020101020102"
+  val parsedBinaryCertificate = parseCaCertificateBytes(binaryCertificate).ok() ?: return 10i32
+  if (parsedBinaryCertificate != binaryCertificate) { return 11i32 }
+
+  // Plain PEM wrapping the same DER bytes.
+  val base64Payload = base64Encode(binaryCertificate)
+  val pemCertificate =
+    "-----BEGIN CERTIFICATE-----\n$base64Payload\n-----END CERTIFICATE-----\n"
+  val parsedPemCertificate = parseCaCertificateBytes(pemCertificate.utf8).ok() ?: return 12i32
+  if (parsedPemCertificate != binaryCertificate) { return 13i32 }
+
+  // Annotated PEM (OpenSSL-style comments/attributes before the header and text after footer).
+  val annotatedPemCertificate =
+    "Bag Attributes\n    friendlyName: Test CA\n# Subject: CN=Test CA\n-----BEGIN CERTIFICATE-----\n$base64Payload\n-----END CERTIFICATE-----\n# trailing comment\n"
+  val parsedAnnotated = parseCaCertificateBytes(annotatedPemCertificate.utf8).ok() ?: return 14i32
+  if (parsedAnnotated != binaryCertificate) { return 15i32 }
+
+  if (parseCaCertificateBytes(Bytes()).ok() != null) { return 20i32 }
+  if (parseCaCertificateBytes(b"not a cert").ok() != null) { return 21i32 }
+  val invalidPemCertificate = "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----"
+  if (parseCaCertificateBytes(invalidPemCertificate.utf8).ok() != null) { return 22i32 }
+  val unclosedPemCertificate = "-----BEGIN CERTIFICATE-----\n$base64Payload"
+  if (parseCaCertificateBytes(unclosedPemCertificate.utf8).ok() != null) { return 23i32 }
+  1i32
+}
+
+// Parses a command line given as words separated by single spaces.
+private fun parseLine(line: &String): Result<CliOptions, String> {
+  var arguments = Buf<String>()
+  if (line.len > 0u64) {
+    val words = line.split(" ")
+    for (i in 0u64 until words.size()) { arguments.push(words.at(i)) }
+  }
+  parseCli(arguments)
+}
+
+private fun errorOf(line: &String): String {
+  val parsed = parseLine(line)
+  when (parsed) {
+    is Err -> parsed.error.share()
+    is Ok -> ""
+  }
+}
+
+export fun cliSmoke(): I32 {
+  val defaults = parseLine("").ok() ?: return 10i32
+  if (defaults.command != CliCommand.Generate || defaults.buckets != 8u64) { return 11i32 }
+  if (defaults.cache != "artifacts/fluent-icons/1.1.347") { return 12i32 }
+  if (defaults.output != "src/generated" || defaults.selection.includeAll) { return 13i32 }
+  if (defaults.selection.filter.share() != null || defaults.selection.limit != null) {
+    return 14i32
+  }
+  if (
+    defaults.archive.share() != null || defaults.authorityCertificate.share() != null ||
+      defaults.manifest.share() != null
+  ) {
+    return 15i32
+  }
+
+  val line =
+    "generate --all --filter ^Add|^Home --limit 10 --buckets 2 --cache c/d --out o --archive local/icons.tar.gz --ca-cert certs/ca.pem --manifest source.json"
+  val full = parseLine(line).ok() ?: return 20i32
+  if (full.command != CliCommand.Generate || !full.selection.includeAll) { return 21i32 }
+  if ((full.selection.filter.share() ?: "") != "^Add|^Home") { return 22i32 }
+  if ((full.selection.limit ?: 0u64) != 10u64 || full.buckets != 2u64) { return 23i32 }
+  if (full.cache != "c/d" || full.output != "o") { return 24i32 }
+  if ((full.archive.share() ?: "") != "local/icons.tar.gz") { return 25i32 }
+  if ((full.authorityCertificate.share() ?: "") != "certs/ca.pem") { return 26i32 }
+  if ((full.manifest.share() ?: "") != "source.json") { return 27i32 }
+
+  val fetch = parseLine("--cache c fetch").ok() ?: return 30i32
+  if (fetch.command != CliCommand.Fetch || fetch.cache != "c") { return 31i32 }
+  val help = parseLine("fetch --help").ok() ?: return 32i32
+  if (help.command != CliCommand.Help) { return 33i32 }
+  val shortHelp = parseLine("-h").ok() ?: return 34i32
+  if (shortHelp.command != CliCommand.Help) { return 35i32 }
+
+  if (errorOf("build") != "unknown command `build`") { return 40i32 }
+  if (errorOf("fetch generate") != "unexpected argument `generate`") { return 41i32 }
+  if (errorOf("--nope") != "unknown option `--nope`") { return 42i32 }
+  if (errorOf("--filter") != "--filter needs a value") { return 43i32 }
+  if (!errorOf("--limit -1").startsWith("--limit needs")) { return 44i32 }
+  if (!errorOf("--buckets x").startsWith("--buckets needs")) { return 45i32 }
+  if (errorOf("--buckets 0") != "--buckets must be at least 1") { return 46i32 }
+  if (!errorOf("--cache /tmp/x").startsWith("--cache needs a relative path")) { return 47i32 }
+  if (!errorOf("--out ../x").startsWith("--out needs a relative path")) { return 48i32 }
+  if (!errorOf("--out a//b").startsWith("--out needs a relative path")) { return 49i32 }
+  if (errorOf("--archive") != "--archive needs a value") { return 50i32 }
+  if (errorOf("--ca-cert") != "--ca-cert needs a value") { return 51i32 }
+  if (errorOf("--manifest") != "--manifest needs a value") { return 52i32 }
+  if (!errorOf("--archive /abs/a.tar.gz").startsWith("--archive needs a relative path")) {
+    return 53i32
+  }
+  if (!errorOf("--ca-cert ../ca.pem").startsWith("--ca-cert needs a relative path")) {
+    return 54i32
+  }
+  if (!errorOf("--manifest a//m.json").startsWith("--manifest needs a relative path")) {
+    return 55i32
+  }
+  1i32
+}
+
+/// Runs every check: 1 on success, otherwise `group * 1000 + code`.
+export fun fetcherSmoke(): I32 {
+  val path = pathSmoke()
+  if (path != 1i32) { return 1000i32 + path }
+  val entry = archiveEntrySmoke()
+  if (entry != 1i32) { return 2000i32 + entry }
+  val hash = hashSmoke()
+  if (hash != 1i32) { return 3000i32 + hash }
+  val gunzipped = gunzipSmoke()
+  if (gunzipped != 1i32) { return 4000i32 + gunzipped }
+  val manifest = manifestSmoke()
+  if (manifest != 1i32) { return 5000i32 + manifest }
+  val authorityCertificate = caCertSmoke()
+  if (authorityCertificate != 1i32) { return 6000i32 + authorityCertificate }
+  val cli = cliSmoke()
+  if (cli != 1i32) { return 7000i32 + cli }
+  1i32
+}
+
+test "icon_gen safe paths" { checkEq(pathSmoke(), 1i32) }
+
+test "icon_gen archive entries" { checkEq(archiveEntrySmoke(), 1i32) }
+
+test "icon_gen content hash" { checkEq(hashSmoke(), 1i32) }
+
+test "icon_gen gunzip" { checkEq(gunzipSmoke(), 1i32) }
+
+test "icon_gen manifest" { checkEq(manifestSmoke(), 1i32) }
+
+test "icon_gen ca cert" { checkEq(caCertSmoke(), 1i32) }
+
+test "icon_gen command line" { checkEq(cliSmoke(), 1i32) }
