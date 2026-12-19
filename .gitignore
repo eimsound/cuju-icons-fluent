@@ -1,2 +1,6 @@
 /artifacts/
+/site/
 /tools/icon_gen/build/
+docs/.venv/
+docs/.cache/
+docs/site/

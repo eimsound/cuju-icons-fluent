@@ -2,6 +2,14 @@
 
 Standalone Microsoft Fluent UI System Icons vector package for [Cuju](../cuju), written entirely in Clever and tuned for fast CleverLang compilation and zero-trap pure decoding.
 
+## Documentation
+
+User documentation is published at <https://eimsound.github.io/cuju-icons-fluent/> ([English source](docs/index.md), [简体中文源码](docs/zh/index.md)). Building the bilingual site locally into `site/` requires [`uv`](https://docs.astral.sh/uv/):
+
+```bash
+bash scripts/build-docs.sh
+```
+
 ## Architecture
 
 The library is pure: it depends only on `cuju` and the zero-dependency `codec/` base package, and needs no capabilities (`caps = []`). Everything that touches the network or the file system lives in a separate generator package, `tools/icon_gen/`, which depends one-way on `codec/` (zero cycle with `cuju.icons.fluent`).
