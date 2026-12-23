@@ -61,7 +61,7 @@ The checked-in `src/generated/` modules contain 571 icons totaling 170,987 encod
 | Sizes | 12 pixels: 36, 16 pixels: 88, 20 pixels: 410, 24 pixels: 30, 28 pixels: 2, 32 pixels: 3, 48 pixels: 2 |
 | RTL mirroring | 34 icons have `mirroredWhenRtl == true` |
 | Upstream source | Microsoft Fluent UI System Icons `1.1.347`, commit `6c2c9075cf8952ef48369b2475233b6e9761efed` |
-| Clever toolchain | `0.3.0`, pinned in `clever-toolchain`, `codec/clever-toolchain`, and `tools/icon_gen/clever-toolchain` |
+| Clever toolchain | `0.4.2`, pinned in `clever-toolchain`, `codec/clever-toolchain`, and `tools/icon_gen/clever-toolchain` |
 
 ## Upstream icons and licensing
 

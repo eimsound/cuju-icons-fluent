@@ -4,7 +4,7 @@ Add `cuju.icons.fluent` to a Cuju project, render icons in a `Ui` builder, and r
 
 ## Prerequisites
 
-- **Clever `0.3.0`.** The repository pins Clever `0.3.0` in `clever-toolchain`, `codec/clever-toolchain`, and `tools/icon_gen/clever-toolchain`. On Linux `x86_64` or `arm64`, install the checksum-verified toolchain with `scripts/install-clever.sh`:
+- **Clever `0.4.2`.** The repository pins Clever `0.4.2` in `clever-toolchain`, `codec/clever-toolchain`, and `tools/icon_gen/clever-toolchain`. On Linux `x86_64` or `arm64`, install the checksum-verified toolchain with `scripts/install-clever.sh`:
 
     ```bash
     bin_dir=$(./scripts/install-clever.sh)
@@ -111,7 +111,7 @@ Run the full verification script from the `cuju-icons-fluent` repository root:
 
 | Step | What it checks |
 | --- | --- |
-| `prereqs` | Pinned Clever `0.3.0` toolchain across all three manifests, sibling `../cuju`, `tools/icon_gen` store dependencies, and required CLI tools |
+| `prereqs` | Pinned Clever `0.4.2` toolchain across all three manifests, sibling `../cuju`, `tools/icon_gen` store dependencies, and required CLI tools |
 | `fmt` | `clever fmt --check` on every tracked `.clvr` file |
 | `check` | `clever check` across `codec/`, `src/`, `tests/`, and `tools/icon_gen/` |
 | `codec` | `codec/src/lib.clvr` type check, round-trip unit test, 100-input property tests for `fluentIconZigZagRoundTrip` and `fluentIconVerbCoordCountEven`, and `total: 0 sites` zero-trap check |

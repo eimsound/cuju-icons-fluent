@@ -61,7 +61,7 @@ flowchart LR
 | 尺寸 | 12 px：36 个；16 px：88 个；20 px：410 个；24 px：30 个；28 px：2 个；32 px：3 个；48 px：2 个 |
 | RTL 镜像 | 34 个图标标记为 `mirroredWhenRtl == true` |
 | 上游来源 | Microsoft Fluent UI System Icons `1.1.347`，提交 `6c2c9075cf8952ef48369b2475233b6e9761efed` |
-| Clever 工具链 | `0.3.0`，固定于 `clever-toolchain`、`codec/clever-toolchain` 与 `tools/icon_gen/clever-toolchain` |
+| Clever 工具链 | `0.4.2`，固定于 `clever-toolchain`、`codec/clever-toolchain` 与 `tools/icon_gen/clever-toolchain` |
 
 ## 上游图标与许可证
 

@@ -4,7 +4,7 @@
 
 ## 环境准备
 
-- **Clever `0.3.0`。** 仓库在 `clever-toolchain`、`codec/clever-toolchain` 与 `tools/icon_gen/clever-toolchain` 中固定为 Clever `0.3.0`。在 Linux `x86_64` 或 `arm64` 上，可直接运行 `scripts/install-clever.sh` 安装经 SHA-256 校验的工具链：
+- **Clever `0.4.2`。** 仓库在 `clever-toolchain`、`codec/clever-toolchain` 与 `tools/icon_gen/clever-toolchain` 中固定为 Clever `0.4.2`。在 Linux `x86_64` 或 `arm64` 上，可直接运行 `scripts/install-clever.sh` 安装经 SHA-256 校验的工具链：
 
     ```bash
     bin_dir=$(./scripts/install-clever.sh)
@@ -111,7 +111,7 @@ fun decodeExample(): SvgPathCmds {
 
 | 阶段 | 检查内容 |
 | --- | --- |
-| `prereqs` | 校验三处清单固定的 Clever `0.3.0` 工具链、同级 `../cuju`、`tools/icon_gen` 本地 store 依赖及必需 CLI 工具 |
+| `prereqs` | 校验三处清单固定的 Clever `0.4.2` 工具链、同级 `../cuju`、`tools/icon_gen` 本地 store 依赖及必需 CLI 工具 |
 | `fmt` | 对所有受跟踪 `.clvr` 文件运行 `clever fmt --check` |
 | `check` | 对 `codec/`、`src/`、`tests/` 与 `tools/icon_gen/` 运行 `clever check` |
 | `codec` | `codec/src/lib.clvr` 类型检查、编解码往返单元测试、`fluentIconZigZagRoundTrip` 与 `fluentIconVerbCoordCountEven` 各 100 轮属性测试，以及 `total: 0 sites` 零陷阱校验 |
