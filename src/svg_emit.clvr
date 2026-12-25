@@ -67,12 +67,10 @@ fun fluentIconCmdsToSvgBytes(commands: &SvgPathCmds): Bytes {
   var output = Bytes()
   var coordinateIndex = 0u64
   for (verbIndex in 0u64 until commands.verbs.len) {
-    if (output.len > 0u64) {
-      output.push(32u8)
-    }
     when (commands.verbs[verbIndex]) {
       PathVerb.Move -> {
         if (coordinateIndex +% 1u64 < commands.coordinates.len) {
+          if (output.len > 0u64) { output.push(32u8) }
           output.push(77u8) // 'M'
           pushSvgCoord(output, commands.coordinates[coordinateIndex])
           output.push(32u8)
@@ -82,6 +80,7 @@ fun fluentIconCmdsToSvgBytes(commands: &SvgPathCmds): Bytes {
       }
       PathVerb.Line -> {
         if (coordinateIndex +% 1u64 < commands.coordinates.len) {
+          if (output.len > 0u64) { output.push(32u8) }
           output.push(76u8) // 'L'
           pushSvgCoord(output, commands.coordinates[coordinateIndex])
           output.push(32u8)
@@ -91,6 +90,7 @@ fun fluentIconCmdsToSvgBytes(commands: &SvgPathCmds): Bytes {
       }
       PathVerb.Quad -> {
         if (coordinateIndex +% 3u64 < commands.coordinates.len) {
+          if (output.len > 0u64) { output.push(32u8) }
           output.push(81u8) // 'Q'
           pushSvgCoord(output, commands.coordinates[coordinateIndex])
           output.push(32u8)
@@ -104,6 +104,7 @@ fun fluentIconCmdsToSvgBytes(commands: &SvgPathCmds): Bytes {
       }
       PathVerb.Cubic -> {
         if (coordinateIndex +% 5u64 < commands.coordinates.len) {
+          if (output.len > 0u64) { output.push(32u8) }
           output.push(67u8) // 'C'
           pushSvgCoord(output, commands.coordinates[coordinateIndex])
           output.push(32u8)
@@ -120,6 +121,7 @@ fun fluentIconCmdsToSvgBytes(commands: &SvgPathCmds): Bytes {
         }
       }
       PathVerb.Close -> {
+        if (output.len > 0u64) { output.push(32u8) }
         output.push(90u8) // 'Z'
       }
     }

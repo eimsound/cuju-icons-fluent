@@ -955,5 +955,75 @@ export fun iconsSmoke(): I32 {
   }
   if (countDrawPathOps(transparentPaintBytes) != 0u32) { return 96i32 }
 
+  // -------------------------------------------------------------------------
+  // 9. Zero / negative / non-finite bounds skip painting & truncated SVG emit
+  // -------------------------------------------------------------------------
+  var invalidBoundsGpu = uiRuntimeNew(160u32, 80u32, 1.0f32, ThemeMode.Light)
+  val positiveInfinity = 1.0f32 / 0.0f32
+  val notANumber = 0.0f32 / 0.0f32
+  uiStepFast(
+    invalidBoundsGpu,
+    Bytes(),
+    RenderMode.GpuScene.discriminant,
+    fastScene,
+    fastPaint,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, 0.0f32, 20.0f32), 0x2121_21ffu32)
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, 20.0f32, 0.0f32), 0x2121_21ffu32)
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, -4.0f32, 20.0f32), 0x2121_21ffu32)
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, 20.0f32, -4.0f32), 0x2121_21ffu32)
+    fluentSystemIconDrawAt(
+      addIcon,
+      Rect(0.0f32, 0.0f32, positiveInfinity, 20.0f32),
+      0x2121_21ffu32
+    )
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, 20.0f32, notANumber), 0x2121_21ffu32)
+  }
+  if (invalidBoundsGpu.prevScene.pathFills.len != 0u64) { return 97i32 }
+
+  var invalidBoundsPaintRuntime = uiRuntimeNew(160u32, 80u32, 1.0f32, ThemeMode.Light)
+  var invalidBoundsPaintBytes = Bytes()
+  uiStepFast(
+    invalidBoundsPaintRuntime,
+    Bytes(),
+    RenderMode.PaintSink.discriminant,
+    fastScene,
+    invalidBoundsPaintBytes,
+    fastCommands,
+    fastA11y
+  ) {
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, 0.0f32, 20.0f32), 0x2121_21ffu32)
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, -5.0f32, 20.0f32), 0x2121_21ffu32)
+    fluentSystemIconDrawAt(addIcon, Rect(0.0f32, 0.0f32, notANumber, 20.0f32), 0x2121_21ffu32)
+  }
+  if (countDrawPathOps(invalidBoundsPaintBytes) != 0u32) { return 98i32 }
+
+  // Truncated SVG commands must not emit trailing or duplicate spaces
+  var truncatedTrailingVerbs = Buf<PathVerb>()
+  truncatedTrailingVerbs.push(PathVerb.Move)
+  truncatedTrailingVerbs.push(PathVerb.Line)
+  var truncatedTrailingCoordinates = Buf<F32>()
+  truncatedTrailingCoordinates.push(1.0f32)
+  truncatedTrailingCoordinates.push(2.0f32)
+  val truncatedTrailingSvg = fluentIconCmdsToSvgBytes(
+    SvgPathCmds(truncatedTrailingVerbs, truncatedTrailingCoordinates, true)
+  )
+  if (truncatedTrailingSvg != b"M1 2") { return 99i32 }
+
+  var truncatedMiddleVerbs = Buf<PathVerb>()
+  truncatedMiddleVerbs.push(PathVerb.Move)
+  truncatedMiddleVerbs.push(PathVerb.Cubic)
+  truncatedMiddleVerbs.push(PathVerb.Close)
+  var truncatedMiddleCoordinates = Buf<F32>()
+  truncatedMiddleCoordinates.push(1.0f32)
+  truncatedMiddleCoordinates.push(2.0f32)
+  truncatedMiddleCoordinates.push(3.0f32)
+  val truncatedMiddleSvg = fluentIconCmdsToSvgBytes(
+    SvgPathCmds(truncatedMiddleVerbs, truncatedMiddleCoordinates, true)
+  )
+  if (truncatedMiddleSvg != b"M1 2 Z") { return 100i32 }
+
   1i32
 }

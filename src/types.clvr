@@ -96,6 +96,12 @@ fun fluentSystemIconPaintAt(
   bounds: Rect,
   colorRgba8: U32? = null
 ) {
+  if (
+    !f32IsFinite(bounds.width) || !f32IsFinite(bounds.height) ||
+      !(bounds.width > 0.0f32) || !(bounds.height > 0.0f32)
+  ) {
+    return
+  }
   val resolved = resolveIconPaint(ui, icon, colorRgba8)
   val color = resolved.color
   if (rgbaA(color) == 0u8) { return }
