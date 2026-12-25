@@ -222,6 +222,21 @@ export fun svgLayerSmoke(): I32 {
   }
   if (!readsAs("<g opacity='0.5'>$basePath$disjoint</g>", "128:MLLZMLLZ")) { return 23i32 }
   if (!readsAs("<g opacity='7'>$basePath</g>", "255:MLLZ")) { return 24i32 }
+  if (!readsAs("<g fill-opacity='0.5'>$basePath</g>", "128:MLLZ")) { return 25i32 }
+  if (
+    !readsAs(
+      "<g fill-opacity='0.5'><path d='M1 1H5V5Z' fill='#212121' fill-opacity='0.25'/></g>",
+      "64:MLLZ"
+    )
+  ) {
+    return 26i32
+  }
+  if (describeSvg("<svg viewBox='0 0 20 20' opacity='0.5'>$basePath</svg>") != "128:MLLZ") {
+    return 27i32
+  }
+  if (describeSvg("<svg viewBox='0 0 20 20' fill-opacity='0.5'>$basePath</svg>") != "128:MLLZ") {
+    return 28i32
+  }
 
   // Rectangles
   val rectangleSvg = svg20("<rect x='2' y='3' width='4' height='5' fill='#212121'/>")
@@ -331,7 +346,46 @@ export fun svgRejectSmoke(): I32 {
   if (!rejects("<g transform='scale(2)'>$shape</g>", SvgReject.Transform)) { return 42i32 }
   if (!rejects("<g mask='url(#m)'>$shape</g>", SvgReject.Mask)) { return 43i32 }
   if (!rejects("<g stroke='#212121'>$shape</g>", SvgReject.Stroke)) { return 44i32 }
+  if (!rejects("<g fill-rule='evenodd'>$shape</g>", SvgReject.EvenOddFill)) { return 46i32 }
   if (!rejects("$shape<circle r='2'/>", SvgReject.UnsupportedElement)) { return 45i32 }
+
+  // Root <svg> inherited/unsupported attributes
+  if (
+    describeSvg("<svg viewBox='0 0 20 20' fill='#212121'>$shape</svg>") !=
+      "!${svgRejectReason(SvgReject.GroupFill)}"
+  ) {
+    return 47i32
+  }
+  if (
+    describeSvg("<svg viewBox='0 0 20 20' stroke='#212121'>$shape</svg>") !=
+      "!${svgRejectReason(SvgReject.Stroke)}"
+  ) {
+    return 48i32
+  }
+  if (
+    describeSvg("<svg viewBox='0 0 20 20' transform='scale(2)'>$shape</svg>") !=
+      "!${svgRejectReason(SvgReject.Transform)}"
+  ) {
+    return 49i32
+  }
+  if (
+    describeSvg("<svg viewBox='0 0 20 20' mask='url(#m)'>$shape</svg>") !=
+      "!${svgRejectReason(SvgReject.Mask)}"
+  ) {
+    return 57i32
+  }
+  if (
+    describeSvg("<svg viewBox='0 0 20 20' clip-path='url(#c)'>$shape</svg>") !=
+      "!${svgRejectReason(SvgReject.PartialClip)}"
+  ) {
+    return 58i32
+  }
+  if (
+    describeSvg("<svg viewBox='0 0 20 20' fill-rule='evenodd'>$shape</svg>") !=
+      "!${svgRejectReason(SvgReject.EvenOddFill)}"
+  ) {
+    return 59i32
+  }
 
   // View boxes
   val notOrigin = svgRejectReason(SvgReject.ViewBoxNotAtOrigin)
@@ -344,6 +398,7 @@ export fun svgRejectSmoke(): I32 {
   if (describeSvg("<svg viewBox='0 0 20'>$shape</svg>") != "!$missing") { return 54i32 }
   if (describeSvg("<svg>$shape</svg>") != "!$missing") { return 55i32 }
   if (describeSvg("<svg viewBox='0,0,20,20'>$shape</svg>") != "255:MLLZ") { return 56i32 }
+  if (describeSvg("<svg viewBox='0\r\n0\r20\r\n20'>$shape</svg>") != "255:MLLZ") { return 60i32 }
   1i32
 }
 

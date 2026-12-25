@@ -14,9 +14,13 @@ enum DirEntryKind { File, Directory, Other }
 
 data DirEntry(val name: String, val kind: DirEntryKind)
 
-/// Whether `path` is relative and stays below its root: no leading `/`, and no empty, `.` or
-/// `..` segment.
+/// Whether `path` is relative and stays below its root: no control characters, NUL,
+/// backslashes, colons, leading `/`, or empty, `.` or `..` segments.
 fun isSafeRelativePath(path: &String): Bool {
+  val bytes = path.utf8
+  for (byte in bytes) {
+    if (byte < 0x20u8 || byte == 0x7fu8 || byte == 92u8 || byte == 58u8) { return false }
+  }
   val parts = path.split("/")
   for (i in 0u64 until parts.size()) {
     val part = parts.at(i)
@@ -36,9 +40,16 @@ fun sha256Hex(bytes: &Bytes): String {
 // Files
 // -----------------------------------------------------------------------------
 
-fun readFile(filesystem: &mut Fs, path: &String): Result<Bytes, String> {
+fun readFileBounded(
+  filesystem: &mut Fs,
+  path: &String,
+  maximumBytes: U64
+): Result<Bytes, String> {
   val size = filesystem.fileSize(path.utf8)
   if (!(size is FileSize.Found)) { return Err("cannot read $path") }
+  if (size.bytes > maximumBytes) {
+    return Err("$path is ${size.bytes} bytes, over the limit of $maximumBytes")
+  }
   val handle = filesystem.open(path.utf8, 0u64)
   if (handle == 0u64) { return Err("cannot open $path") }
   var bytes = Bytes.zeros(size.bytes)
@@ -52,6 +63,9 @@ fun readFile(filesystem: &mut Fs, path: &String): Result<Bytes, String> {
   if (at != bytes.len) { return Err("cannot read all of $path") }
   Ok(bytes)
 }
+
+fun readFile(filesystem: &mut Fs, path: &String): Result<Bytes, String> =
+  readFileBounded(filesystem, path, 0xffff_ffff_ffff_ffffu64)
 
 /// Reads a UTF-8 text file.
 fun readTextFile(filesystem: &mut Fs, path: &String): Result<String, String> {
@@ -126,9 +140,18 @@ partial fun readDir(filesystem: &mut Fs, path: &String): Result<Buf<DirEntry>, S
     if (count > records.len) { failed = true }
     var at = 0u64
     while (!failed && at < count) {
+      if (count - at < SCAN_HEADER) {
+        failed = true
+        break
+      }
       val nameAt = at + SCAN_HEADER
-      val nameEnd = nameAt + records.loadLe16(at + 1u64).toU64()
-      val name = String.fromUtf8(records.sub(nameAt, nameEnd - nameAt).toBuf())
+      val nameLength = records.loadLe16(at + 1u64).toU64()
+      val nameEnd = nameAt + nameLength
+      if (nameEnd > count) {
+        failed = true
+        break
+      }
+      val name = String.fromUtf8(records.sub(nameAt, nameLength).toBuf())
       if (name == null) {
         failed = true
       } else {

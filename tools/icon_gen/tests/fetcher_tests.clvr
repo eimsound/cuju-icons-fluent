@@ -18,6 +18,26 @@ export fun pathSmoke(): I32 {
   if (isSafeRelativePath("./a")) { return 17i32 }
   if (isSafeRelativePath("a//b")) { return 18i32 }
   if (isSafeRelativePath("a/")) { return 19i32 }
+  var nulBytes = Bytes()
+  nulBytes.push(97u8)
+  nulBytes.push(0u8)
+  nulBytes.push(98u8)
+  val withNul = String.fromUtf8(nulBytes) ?: return 20i32
+  if (isSafeRelativePath(withNul)) { return 21i32 }
+  if (isSafeRelativePath("..\\a")) { return 22i32 }
+  if (isSafeRelativePath("a\\b")) { return 23i32 }
+  if (isSafeRelativePath("C:a")) { return 24i32 }
+  if (isSafeRelativePath("C:/a")) { return 25i32 }
+  if (isSafeRelativePath("a:b")) { return 26i32 }
+  if (isSafeRelativePath("a\tb")) { return 27i32 }
+  if (isSafeRelativePath("a\nb")) { return 28i32 }
+  if (isSafeRelativePath("a\rb")) { return 29i32 }
+  var delBytes = Bytes()
+  delBytes.push(97u8)
+  delBytes.push(0x7fu8)
+  delBytes.push(98u8)
+  val withDel = String.fromUtf8(delBytes) ?: return 30i32
+  if (isSafeRelativePath(withDel)) { return 31i32 }
   1i32
 }
 
@@ -51,6 +71,8 @@ export fun archiveEntrySmoke(): I32 {
   if (targetOf("/root/assets/Add/metadata.json") != "unsafe") { return 31i32 }
   if (targetOf("root/assets//metadata.json") != "unsafe") { return 32i32 }
   if (targetOf("../assets/Add/metadata.json") != "unsafe") { return 33i32 }
+  if (targetOf("root\\assets\\Add\\metadata.json") != "unsafe") { return 34i32 }
+  if (targetOf("C:/assets/Add/metadata.json") != "unsafe") { return 35i32 }
   1i32
 }
 

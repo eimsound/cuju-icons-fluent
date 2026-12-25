@@ -297,6 +297,7 @@ fun gunzipBytes(compressed: &Bytes, maximumSize: U64): Result<Bytes, String> {
   var workspace = Bytes.zeros(gzipWorkspaceSize())
   val written = gunzip(output, compressed, workspace)
   if (gzipIsError(written)) { return Err("corrupt gzip data (error ${gzipErrorCode(written)})") }
+  if (written != size) { return Err("gzip decompressed size mismatch") }
   Ok(output)
 }
 
@@ -467,7 +468,7 @@ partial fun fetchFluentIcons(
   val assets = cacheAssetsDir(cache)
   removeTree(filesystem, assets)?
 
-  val compressed = readFile(filesystem, archivePath)?
+  val compressed = readFileBounded(filesystem, archivePath, MAX_ARCHIVE_BYTES)?
   val archiveHash = sha256Hex(compressed)
   if (manifest.archiveSha256.len > 0u64) {
     if (archiveHash == manifest.archiveSha256) {

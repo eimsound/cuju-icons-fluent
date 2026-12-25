@@ -262,8 +262,23 @@ private fun hasAttr(document: &XmlDoc, index: U64, name: &String): Bool =
 // Whether the attribute is present with a value other than `none`.
 private fun hasPaintAttr(document: &XmlDoc, index: U64, name: &String): Bool {
   val value = attrOf(document, index, name) ?: return false
-  value != "none"
+  value.trim().toLowerAscii() != "none"
 }
+
+private fun hasEvenOddFillRule(document: &XmlDoc, index: U64): Bool {
+  val fillRule = attrOf(document, index, "fill-rule") ?: return false
+  fillRule.trim().toLowerAscii() == "evenodd"
+}
+
+@noabort
+private fun clampUnit(value: F64): F64 =
+  if (value < 0.0f64) {
+    0.0f64
+  } else if (value > 1.0f64) {
+    1.0f64
+  } else {
+    value
+  }
 
 // -----------------------------------------------------------------------------
 // Attribute values
@@ -288,7 +303,8 @@ private fun numberAttr(
 
 private fun readViewBoxSize(document: &XmlDoc): Result<U32, SvgReject> {
   val raw = attrOf(document, 0u64, "viewBox") ?: return Err(SvgReject.MissingViewBox)
-  val words = raw.replace(",", " ").replace("\t", " ").replace("\n", " ").split(" ")
+  val words = raw.replace(",", " ").replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    .split(" ")
   var numbers = Buf<F64>()
   for (i in 0u64 until words.size()) {
     val word = words.at(i)
@@ -447,8 +463,7 @@ private fun readShape(
   val fill = (attrOf(document, index, "fill") ?: "").toLowerAscii()
   if (fill == "none") { return Ok(nothing) }
   if (fill != "#212121" && fill != "#242424") { return Err(SvgReject.NotForegroundFill) }
-  val fillRule = attrOf(document, index, "fill-rule") ?: "nonzero"
-  if (fillRule == "evenodd") { return Err(SvgReject.EvenOddFill) }
+  if (hasEvenOddFillRule(document, index)) { return Err(SvgReject.EvenOddFill) }
   if (!isPath) { return readRect(document, index) }
   val pathData = attrOf(document, index, "d") ?: return Ok(nothing)
   val commands = svgPathParseBytes(pathData.utf8)
@@ -468,6 +483,32 @@ private fun alphaByte(opacity: F64): U8 {
   }
 }
 
+private data InheritedStyle(val opacity: F64, val fillOpacity: F64)
+
+private fun resolveContainerStyle(
+  document: &XmlDoc,
+  index: U64,
+  size: U32,
+  outer: &InheritedStyle
+): Result<InheritedStyle, SvgReject> {
+  if (hasPaintAttr(document, index, "fill")) { return Err(SvgReject.GroupFill) }
+  if (hasPaintAttr(document, index, "stroke")) { return Err(SvgReject.Stroke) }
+  if (hasAttr(document, index, "transform")) { return Err(SvgReject.Transform) }
+  if (hasAttr(document, index, "mask")) { return Err(SvgReject.Mask) }
+  if (hasEvenOddFillRule(document, index)) { return Err(SvgReject.EvenOddFill) }
+  val clip = attrOf(document, index, "clip-path") ?: "none"
+  if (clip != "none" && !clipCoversViewBox(document, clip, size)) {
+    return Err(SvgReject.PartialClip)
+  }
+  val opacity = outer.opacity * clampUnit(numberAttr(document, index, "opacity", 1.0f64)?)
+  val fillOpacity = if (hasAttr(document, index, "fill-opacity")) {
+    clampUnit(numberAttr(document, index, "fill-opacity", 1.0f64)?)
+  } else {
+    outer.fillOpacity
+  }
+  Ok(InheritedStyle(opacity, fillOpacity))
+}
+
 /// Reads a monochrome SVG icon. Every shape is a layer of its own, because where two shapes
 /// overlap their windings must not cancel; consecutive shapes of equal alpha are joined into
 /// one layer as long as their bounding boxes do not overlap.
@@ -475,32 +516,36 @@ fun svgIconParse(text: &String): Result<SvgIconShape, SvgReject> {
   val document = scanXml(text) ?: return Err(SvgReject.MalformedXml)
   if (!elementIs(document, 0u64, "svg")) { return Err(SvgReject.NotSvg) }
   val size = readViewBoxSize(document)?
+  val rootStyle = resolveContainerStyle(
+    document,
+    0u64,
+    size,
+    InheritedStyle(1.0f64, 1.0f64)
+  )?
 
   var layers = Buf<SvgIconLayer>()
   var bounds = ShapeBounds(0.0f32, 0.0f32, 0.0f32, 0.0f32) // of the last layer
-  // Per element: the opacity its children inherit, or null when they are not drawn.
-  var inherited = Buf<F64?>()
-  inherited.push(Some(1.0f64))
+  // Per element: the inherited opacity/fill-opacity for its children, or null when not drawn.
+  var inherited = Buf<InheritedStyle?>()
+  inherited.push(Some(rootStyle))
 
   for (i in 1u64 until document.elements.len) {
     val outer = inherited[document.elements[i].parent]
-    var inner: F64? = null
-    if (outer != null) {
+    var inner: InheritedStyle? = null
+    if (outer is Some) {
+      val outerStyle = outer.value
       val isPath = elementIs(document, i, "path")
       if (elementIs(document, i, "g")) {
-        if (hasPaintAttr(document, i, "fill")) { return Err(SvgReject.GroupFill) }
-        if (hasPaintAttr(document, i, "stroke")) { return Err(SvgReject.Stroke) }
-        if (hasAttr(document, i, "transform")) { return Err(SvgReject.Transform) }
-        if (hasAttr(document, i, "mask")) { return Err(SvgReject.Mask) }
-        val clip = attrOf(document, i, "clip-path") ?: "none"
-        if (clip != "none" && !clipCoversViewBox(document, clip, size)) {
-          return Err(SvgReject.PartialClip)
-        }
-        inner = Some(outer * numberAttr(document, i, "opacity", 1.0f64)?)
+        inner = Some(resolveContainerStyle(document, i, size, outerStyle)?)
       } else if (isPath || elementIs(document, i, "rect")) {
         val commands = readShape(document, i, isPath)?
-        val opacity = outer * numberAttr(document, i, "opacity", 1.0f64)?
-        val alpha = alphaByte(opacity * numberAttr(document, i, "fill-opacity", 1.0f64)?)
+        val opacity = outerStyle.opacity * clampUnit(numberAttr(document, i, "opacity", 1.0f64)?)
+        val fillOpacity = if (hasAttr(document, i, "fill-opacity")) {
+          clampUnit(numberAttr(document, i, "fill-opacity", 1.0f64)?)
+        } else {
+          outerStyle.fillOpacity
+        }
+        val alpha = alphaByte(opacity * fillOpacity)
         if (commands.verbs.len > 0u64) {
           val box = boundsOf(commands.coordinates)
           val last = layers.len

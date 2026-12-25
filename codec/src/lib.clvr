@@ -150,6 +150,9 @@ fun fluentIconReadVarUint(rawBytes: &Bytes, offset: &mut U64): U32? {
     offset = offset +% 1u64
     if (raw < ASCII_BASE || raw > ASCII_MAX) { return null }
     val group = (raw -% ASCII_BASE).toU32()
+    if (step == 6u32 && ((group & CONT_BIT) != 0u32 || (group & GROUP_MASK) > 3u32)) {
+      return null
+    }
     val shift = step *% GROUP_BITS
     value = value | ((group & GROUP_MASK) << shift)
     if ((group & CONT_BIT) == 0u32) {
@@ -321,7 +324,7 @@ fun fluentIconDecodeRawBytes(
   }
 
   var coordinates = Buf<F32>()
-  val unit = 1.0f32 / precision.toF32()
+  val precisionFloat = precision.toF32()
   var currentX = 0i64
   var currentY = 0i64
   for (_ in 0u64 until pointPairCount) {
@@ -329,8 +332,8 @@ fun fluentIconDecodeRawBytes(
     val encodedDy = fluentIconReadVarUint(rawBytes, offset) ?: return emptyDecodedIconRaw()
     currentX = currentX +% fluentIconUnZigZag(encodedDx)
     currentY = currentY +% fluentIconUnZigZag(encodedDy)
-    val rawX = currentX.toF32() * unit
-    val rawY = currentY.toF32() * unit
+    val rawX = currentX.toF32() / precisionFloat
+    val rawY = currentY.toF32() / precisionFloat
     val finalX = if (mirrorX && effectiveViewBox > 0.0f32) { effectiveViewBox - rawX } else { rawX }
     coordinates.push(finalX)
     coordinates.push(rawY)
@@ -478,4 +481,58 @@ test "codec raw encode and decode round trip" {
     null -> true
     is Some -> false
   })
+
+  // 7th varuint group accepts bits 30..31 (0..3) and rejects overflow / continuation
+  var maxOffset = 0u64
+  val maxDecoded = fluentIconReadVarUint(b"~~~~~~B", maxOffset)
+  check(
+    when (maxDecoded) {
+    is Some -> maxDecoded.value == 0xffff_ffffu32 && maxOffset == 7u64
+    null -> false
+  }
+  )
+
+  var overflowOffset = 0u64
+  val overflowDecoded = fluentIconReadVarUint(b"~~~~~~C", overflowOffset)
+  check(
+    when (overflowDecoded) {
+    null -> true
+    is Some -> false
+  }
+  )
+
+  var continuationOffset = 0u64
+  val continuationDecoded = fluentIconReadVarUint(b"~~~~~~_", continuationOffset)
+  check(
+    when (continuationDecoded) {
+    null -> true
+    is Some -> false
+  }
+  )
+
+  var fullOverflowOffset = 0u64
+  val fullOverflowDecoded = fluentIconReadVarUint(b"~~~~~~~", fullOverflowOffset)
+  check(
+    when (fullOverflowDecoded) {
+    null -> true
+    is Some -> false
+  }
+  )
+
+  // Single-rounding division avoids 49 * (1 / 49) != 1.0 in F32
+  var precisionVerbs = Buf<U8>()
+  precisionVerbs.push(VERB_MOVE)
+  var precisionCoordinates = Buf<F32>()
+  precisionCoordinates.push(1.0f32)
+  precisionCoordinates.push(1.0f32)
+  var precisionLayers = Buf<RawIconLayer>()
+  precisionLayers.push(RawIconLayer(255u8, precisionVerbs, precisionCoordinates))
+  val precisionEncoded = fluentIconEncodeRawLayers(precisionLayers, Some(49u32)) ?: ""
+  val precisionDecoded = fluentIconDecodeRaw(precisionEncoded, 20.0f32)
+  check(
+    precisionDecoded.ok &&
+      precisionDecoded.coordinates.len == 2u64 &&
+      precisionDecoded.coordinates[0u64] == 1.0f32 &&
+      precisionDecoded.coordinates[1u64] == 1.0f32
+  )
 }
